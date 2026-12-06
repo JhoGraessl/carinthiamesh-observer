@@ -1,0 +1,33 @@
+{
+  "node_name": "AT-WO-CarinthiaObserver",
+  "iata": "KLU",
+  "corescope_url": "https://map.carinthiamesh.com",
+  "public_key": "",
+  "private_key": "",
+  "wifi": {
+    "ssid": "MEIN_WLAN_SSID",
+    "password": "MEIN_WLAN_PASSWORT"
+  },
+  "mqtt": {
+    "host": "mqtt.example.com",
+    "port": 443,
+    "transport": "wss",
+    "ws_path": "/mqtt",
+    "keepalive": 60,
+    "skip_cert_verify": true,
+    "user": "MQTT_BENUTZER",
+    "password": "MQTT_PASSWORT",
+    "status_topic": "meshcore/{IATA}/{PUBLIC_KEY}/status",
+    "packets_topic": "meshcore/{IATA}/{PUBLIC_KEY}/packets",
+    "health_topic": "carinthiamesh/health"
+  },
+  "repeaters": [
+    {
+      "name": "Beispiel-Repeater-01",
+      "pubkey": "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+      "admin_pass": "",
+      "enabled": true,
+      "path": ["1A2B", "3C4D"]
+    }
+  ]
+}
