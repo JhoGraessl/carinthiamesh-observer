@@ -1,0 +1,43 @@
+#pragma once
+
+#include <Arduino.h>
+#include <ESPAsyncWebServer.h>
+#include <functional>
+
+#include "config_manager.h"
+#include "lora_handler.h"
+
+struct SystemStatusProvider {
+    std::function<bool()> isApMode;
+    std::function<bool()> isMqttConnected;
+    std::function<bool()> isNtpSynced;
+    std::function<void()> requestReboot;
+};
+
+class ObserverWebServer {
+public:
+    ObserverWebServer(ConfigManager& configManager,
+                      LoraHandler& loraHandler,
+                      uint16_t port = 80);
+
+    void begin(const SystemStatusProvider& statusProvider);
+
+private:
+    void handleGetStatus(AsyncWebServerRequest* request);
+    void handleGetLogs(AsyncWebServerRequest* request);
+    void handleGetConfig(AsyncWebServerRequest* request);
+    void handlePostConfigBody(AsyncWebServerRequest* request,
+                              uint8_t* data,
+                              size_t len,
+                              size_t index,
+                              size_t total);
+    void handlePostKeygen(AsyncWebServerRequest* request);
+    void handlePostHealthTrigger(AsyncWebServerRequest* request);
+    void handlePostHealthTriggerAll(AsyncWebServerRequest* request);
+    void handlePostReboot(AsyncWebServerRequest* request);
+
+    ConfigManager& _configManager;
+    LoraHandler& _loraHandler;
+    AsyncWebServer _server;
+    SystemStatusProvider _statusProvider;
+};

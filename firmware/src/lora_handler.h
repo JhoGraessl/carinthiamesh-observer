@@ -1,0 +1,239 @@
+#pragma once
+
+#include <Arduino.h>
+#include <functional>
+#include <map>
+#include <vector>
+
+#include "config_manager.h"
+#include "meshcore_proto.h"
+
+#ifndef HEALTH_CHECK_INTERVAL_MS
+#define HEALTH_CHECK_INTERVAL_MS 3600000UL
+#endif
+
+#ifndef HEARTBEAT_INTERVAL_MS
+#define HEARTBEAT_INTERVAL_MS 300000UL
+#endif
+
+#ifndef HEALTH_MAX_ATTEMPTS
+#define HEALTH_MAX_ATTEMPTS 5
+#endif
+
+#ifndef HEALTH_REQ_TIMEOUT_MS
+#define HEALTH_REQ_TIMEOUT_MS 10000UL
+#endif
+
+#ifndef HEALTH_RETRY_DELAY_MS
+#define HEALTH_RETRY_DELAY_MS 3000UL
+#endif
+
+#ifndef OWNER_INFO_INTERVAL_S
+#define OWNER_INFO_INTERVAL_S 86400L
+#endif
+
+#ifndef LORA_FREQ_MHZ
+#define LORA_FREQ_MHZ 869.618f
+#endif
+
+#ifndef LORA_BW_KHZ
+#define LORA_BW_KHZ 62.5f
+#endif
+
+#ifndef LORA_SF
+#define LORA_SF 8
+#endif
+
+#ifndef LORA_CR
+#define LORA_CR 8
+#endif
+
+#ifndef LORA_TX_POWER_DBM
+#define LORA_TX_POWER_DBM 22
+#endif
+
+#ifndef LORA_PREAMBLE_LEN
+#define LORA_PREAMBLE_LEN 16
+#endif
+
+#ifndef FIRMWARE_VERSION
+#define FIRMWARE_VERSION "v0.1.0-esp32s3"
+#endif
+
+#ifndef CLIENT_VERSION
+#define CLIENT_VERSION "carinthiamesh-observer/0.1.0"
+#endif
+
+#ifndef HARDWARE_MODEL
+#define HARDWARE_MODEL "XIAO-ESP32S3-SX1262"
+#endif
+
+#ifndef LORA_TCXO_VOLTAGE
+#define LORA_TCXO_VOLTAGE 1.8f
+#endif
+
+#ifndef MOCK_LORA
+#include <RadioLib.h>
+#include <SPI.h>
+#endif
+
+struct RepeaterHealthResult {
+    String repeaterName;
+    String repeaterPubkey;
+    bool online = false;
+    uint32_t rttMs = 0;
+    float rssi = 0.0f;
+    float snr = 0.0f;
+    time_t timestamp = 0;
+    MeshCoreProto::RepeaterStatusData status;
+    std::vector<uint8_t> telemetryRaw;
+    String ownerInfo;
+};
+
+struct RepeaterCacheEntry {
+    bool is_logged_in = false;
+    unsigned long last_login_ms = 0;
+    bool hasResult = false;
+    bool online = false;
+    uint32_t rttMs = 0;
+    float rssi = 0.0f;
+    float snr = 0.0f;
+    MeshCoreProto::RepeaterStatusData status;
+    std::vector<uint8_t> telemetryRaw;
+    time_t lastCheckEpoch = 0;
+    String lastOwnerInfo;
+    time_t lastOwnerInfoEpoch = 0;
+};
+
+enum class HealthTriggerResult {
+    STARTED,
+    ALREADY_BUSY,
+    NOT_FOUND,
+    NO_TARGETS
+};
+
+using MqttPublishFn = std::function<bool(const String& topic, const String& payload, bool retain)>;
+using MqttConnectedFn = std::function<bool()>;
+
+class LoraHandler {
+public:
+    explicit LoraHandler(ConfigManager& configManager);
+    ~LoraHandler();
+
+    bool begin();
+    void setMqttCallbacks(MqttPublishFn publishFn, MqttConnectedFn connectedFn);
+    void loop();
+
+    void triggerHealthCheckNow();
+    HealthTriggerResult triggerAllRepeatersCheck(bool manual = true);
+    HealthTriggerResult triggerSingleRepeaterCheck(const String& pubkey);
+    void publishHeartbeatNow();
+
+    const RepeaterCacheEntry* getRepeaterCache(const String& pubkey) const;
+
+    bool isReady() const { return _radioReady; }
+    bool isMock() const {
+#ifdef MOCK_LORA
+        return true;
+#else
+        return false;
+#endif
+    }
+
+    bool isCheckInProgress() const { return _checkInProgress; }
+    time_t getLastHealthCheckEpoch() const { return _lastHealthCheckEpoch; }
+    unsigned long getLastHealthCheckMillis() const { return _lastHealthCheckMillis; }
+    uint32_t getHealthChecksCompleted() const { return _healthChecksCompleted; }
+    uint32_t getPacketsReceived() const { return _packetsReceived; }
+    const String& getLastHealthCheckSummary() const { return _lastHealthCheckSummary; }
+
+    // Wandelt ein Array aus 2-Byte-Hex-Hops (z. B. {"1A2B", "3C4D"}) in ein rohes uint8_t-Array um.
+    static size_t encodePathToBytes(const std::vector<String>& path, uint8_t* outBuf, size_t maxBytes);
+
+private:
+    enum class HealthState {
+        IDLE,
+        PREPARE_NEXT,
+        SEND_LOGIN,
+        WAIT_LOGIN,
+        SEND_STATUS,
+        WAIT_STATUS,
+        SEND_TELEMETRY,
+        WAIT_TELEMETRY,
+        SEND_OWNER_INFO,
+        WAIT_OWNER_INFO,
+        RETRY_BACKOFF,
+        FINISH_REPEATER
+    };
+
+    void publishRepeaterHealth(const RepeaterHealthResult& result);
+    void publishReceivedPacket(const uint8_t* data, size_t len, float rssi, float snr);
+    void processIncomingPackets();
+    void processHealthStateMachine(unsigned long now);
+    void handleHealthResponsePacket(const uint8_t* packet, size_t len, float rssi, float snr);
+
+    bool prepareCryptoForActiveRepeater();
+    bool sendLoginReq(const RepeaterConfig& repeater);
+    bool sendMeshCoreRequest(uint8_t reqType, const uint8_t* extraData = nullptr, size_t extraLen = 0);
+    bool transmitRawPacket(const uint8_t* packet, size_t len);
+    bool isOwnerInfoDue(const String& pubkeyKey) const;
+    void finishCheckRun(unsigned long now);
+    void runMockRepeaterCheck(const RepeaterConfig& rep);
+
+    static String sanitizeTopicSegment(const String& raw);
+    static String bytesToHex(const uint8_t* data, size_t len);
+    static String formatIso8601Utc(time_t epoch);
+
+#ifndef MOCK_LORA
+    static void IRAM_ATTR onDio1Interrupt();
+    static volatile bool _rxInterruptFlag;
+    Module* _module = nullptr;
+    SX1262* _radio = nullptr;
+#endif
+
+    ConfigManager& _configManager;
+    MqttPublishFn _publishFn;
+    MqttConnectedFn _connectedFn;
+
+    bool _radioReady = false;
+    uint32_t _packetsReceived = 0;
+
+    // Scheduler & State Machine
+    unsigned long _lastHealthCheckStartMs = 0;
+    unsigned long _lastHealthCheckMillis = 0;
+    time_t _lastHealthCheckEpoch = 0;
+    uint32_t _healthChecksCompleted = 0;
+    String _lastHealthCheckSummary = "Noch kein Check ausgefuehrt";
+
+    bool _checkInProgress = false;
+    bool _singleTargetMode = false;
+    bool _manualTrigger = false;
+    HealthState _hcState = HealthState::IDLE;
+    HealthState _postLoginState = HealthState::SEND_STATUS;
+    HealthState _retryTargetState = HealthState::IDLE;
+
+    std::vector<RepeaterConfig> _checkQueue;
+    size_t _currentQueueIndex = 0;
+    size_t _checkedInCurrentRun = 0;
+    size_t _onlineInCurrentRun = 0;
+
+    RepeaterConfig _activeRepeater;
+    RepeaterHealthResult _activeResult;
+    uint8_t _ownPubBytes[32] = {};
+    uint8_t _remotePubBytes[32] = {};
+    uint8_t _sharedSecret[32] = {};
+    uint8_t _activePathBytes[64] = {};
+    size_t _activePathLen = 0;
+
+    uint32_t _pendingTag = 0;
+    uint8_t _pendingReqType = 0;
+    uint8_t _loginAttempt = 1;
+    uint8_t _reqAttempt = 1;
+    unsigned long _stateEnteredMs = 0;
+    unsigned long _reqSentMs = 0;
+
+    std::map<String, RepeaterCacheEntry> _repeaterCache;
+
+    unsigned long _lastHeartbeatMs = 0;
+    bool _initialHeartbeatSent = false;
+};

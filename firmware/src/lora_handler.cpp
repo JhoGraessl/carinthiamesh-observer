@@ -1,0 +1,1167 @@
+#include "lora_handler.h"
+#include "event_log.h"
+
+#include <ArduinoJson.h>
+#include <WiFi.h>
+#include <cstring>
+#include <time.h>
+
+namespace {
+constexpr size_t MAX_LORA_PACKET_BYTES = 256;
+constexpr unsigned long INTER_REPEATER_DELAY_MS = 2000UL;
+}
+
+#ifndef MOCK_LORA
+volatile bool LoraHandler::_rxInterruptFlag = false;
+
+void IRAM_ATTR LoraHandler::onDio1Interrupt() {
+    _rxInterruptFlag = true;
+}
+#endif
+
+LoraHandler::LoraHandler(ConfigManager& configManager)
+    : _configManager(configManager) {}
+
+LoraHandler::~LoraHandler() {
+#ifndef MOCK_LORA
+    delete _radio;
+    delete _module;
+#endif
+}
+
+bool LoraHandler::begin() {
+#ifdef MOCK_LORA
+    Serial.println("[LORA] MOCK_LORA aktiv - Funkhardware wird simuliert.");
+    Serial.printf("[LORA] Simulierte Frequenz: %.3f MHz (BW %.1f kHz, SF %u, CR %u)\n",
+                  LORA_FREQ_MHZ, LORA_BW_KHZ, LORA_SF, LORA_CR);
+    _radioReady = true;
+    return true;
+#else
+    Serial.println("[LORA] Initialisiere Wio-SX1262...");
+
+    SPI.begin(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_CS);
+
+    _module = new Module(LORA_CS, LORA_DIO1, LORA_RST, LORA_BUSY, SPI);
+    _radio = new SX1262(_module);
+
+    int state = _radio->begin(
+        LORA_FREQ_MHZ,
+        LORA_BW_KHZ,
+        LORA_SF,
+        LORA_CR,
+        RADIOLIB_SX126X_SYNC_WORD_PRIVATE,
+        LORA_TX_POWER_DBM,
+        LORA_PREAMBLE_LEN,
+        LORA_TCXO_VOLTAGE,
+        false
+    );
+
+    if (state != RADIOLIB_ERR_NONE) {
+        Serial.printf("[LORA] FEHLER: SX1262 begin() fehlgeschlagen, Code: %d\n", state);
+        _radioReady = false;
+        return false;
+    }
+
+    state = _radio->setDio2AsRfSwitch(true);
+    if (state != RADIOLIB_ERR_NONE) {
+        Serial.printf("[LORA] WARNUNG: setDio2AsRfSwitch() Code: %d\n", state);
+    }
+
+    _radio->setRfSwitchPins(LORA_RF_SW, RADIOLIB_NC);
+    _radio->setCRC(true);
+    _radio->setPacketReceivedAction(onDio1Interrupt);
+
+    // Starte passiven Empfang fuer CoreScope/MeshCore Observer-Betrieb
+    _rxInterruptFlag = false;
+    state = _radio->startReceive();
+    if (state != RADIOLIB_ERR_NONE) {
+        Serial.printf("[LORA] WARNUNG: startReceive() Code: %d\n", state);
+    }
+
+    _radioReady = true;
+    Serial.printf("[LORA] SX1262 bereit auf %.3f MHz (BW %.1f kHz, SF %u, CR %u, TCXO %.1fV).\n",
+                  LORA_FREQ_MHZ, LORA_BW_KHZ, LORA_SF, LORA_CR, LORA_TCXO_VOLTAGE);
+    EventLog::instance().logf("SYS", "ok", "SX1262 bereit auf %.3f MHz (BW %.1f, SF%u)",
+                              LORA_FREQ_MHZ, LORA_BW_KHZ, LORA_SF);
+    return true;
+#endif
+}
+
+void LoraHandler::setMqttCallbacks(MqttPublishFn publishFn, MqttConnectedFn connectedFn) {
+    _publishFn = std::move(publishFn);
+    _connectedFn = std::move(connectedFn);
+}
+
+void LoraHandler::triggerHealthCheckNow() {
+    triggerAllRepeatersCheck(false);
+}
+
+HealthTriggerResult LoraHandler::triggerAllRepeatersCheck(bool manual) {
+    if (_checkInProgress) {
+        return HealthTriggerResult::ALREADY_BUSY;
+    }
+
+    _checkQueue.clear();
+    for (const auto& rep : _configManager.getConfig().repeaters) {
+        if (rep.enabled) {
+            _checkQueue.push_back(rep);
+        }
+    }
+
+    if (_checkQueue.empty()) {
+        if (!manual) {
+            _lastHealthCheckStartMs = millis();
+            _lastHealthCheckSummary = "Keine aktiven Repeater konfiguriert";
+        }
+        return HealthTriggerResult::NO_TARGETS;
+    }
+
+    _checkInProgress = true;
+    _singleTargetMode = false;
+    _manualTrigger = manual;
+    _currentQueueIndex = 0;
+    _checkedInCurrentRun = 0;
+    _onlineInCurrentRun = 0;
+    _lastHealthCheckStartMs = millis();
+    _hcState = HealthState::PREPARE_NEXT;
+    _stateEnteredMs = 0;
+
+    Serial.printf("[SCHEDULER] Starte Repeater-Health-Check (%u aktive Repeater, %s)...\n",
+                  static_cast<unsigned>(_checkQueue.size()),
+                  manual ? "manuell" : "planmaessig");
+    EventLog::instance().logf("HEALTH", "info", "Health-Check gestartet (%u Repeater, %s)",
+                              static_cast<unsigned>(_checkQueue.size()),
+                              manual ? "manuell" : "planmaessig");
+    return HealthTriggerResult::STARTED;
+}
+
+const RepeaterCacheEntry* LoraHandler::getRepeaterCache(const String& pubkey) const {
+    String key = pubkey;
+    key.trim();
+    key.toUpperCase();
+    auto it = _repeaterCache.find(key);
+    if (it == _repeaterCache.end()) {
+        return nullptr;
+    }
+    return &it->second;
+}
+
+HealthTriggerResult LoraHandler::triggerSingleRepeaterCheck(const String& pubkey) {
+    if (_checkInProgress) {
+        return HealthTriggerResult::ALREADY_BUSY;
+    }
+
+    String targetKey = pubkey;
+    targetKey.trim();
+    targetKey.toUpperCase();
+    if (targetKey.isEmpty()) {
+        return HealthTriggerResult::NOT_FOUND;
+    }
+
+    for (const auto& rep : _configManager.getConfig().repeaters) {
+        String repKey = rep.pubkey;
+        repKey.trim();
+        repKey.toUpperCase();
+        if (repKey == targetKey) {
+            _checkQueue.clear();
+            _checkQueue.push_back(rep);
+            _checkInProgress = true;
+            _singleTargetMode = true;
+            _manualTrigger = true;
+            _currentQueueIndex = 0;
+            _checkedInCurrentRun = 0;
+            _onlineInCurrentRun = 0;
+            _hcState = HealthState::PREPARE_NEXT;
+            _stateEnteredMs = 0;
+            Serial.printf("[SCHEDULER] Manueller Health-Check gestartet fuer '%s' (%s).\n",
+                          rep.name.c_str(), repKey.c_str());
+            EventLog::instance().logf("HEALTH", "info", "Manueller Fetch gestartet: %s (%s)",
+                                      rep.name.c_str(),
+                                      rep.adminPass.isEmpty() ? "Gastmodus" : "Admin");
+            return HealthTriggerResult::STARTED;
+        }
+    }
+
+    return HealthTriggerResult::NOT_FOUND;
+}
+
+void LoraHandler::loop() {
+    const unsigned long now = millis();
+
+    // 1. Eingehende LoRa-Pakete (Observer RX -> packets_topic + evtl. Health-Response)
+    processIncomingPackets();
+
+    // 2. Observer-Heartbeat alle 5 Minuten (und einmalig nach MQTT-Verbindung -> status_topic)
+    const bool mqttUp = _connectedFn && _connectedFn();
+    if (mqttUp) {
+        if (!_initialHeartbeatSent || (now - _lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS)) {
+            publishHeartbeatNow();
+            _lastHeartbeatMs = now;
+            _initialHeartbeatSent = true;
+        }
+    } else {
+        _initialHeartbeatSent = false;
+    }
+
+    // 3. Periodischen Repeater-Health-Check anstossen
+    if (!_checkInProgress && (now - _lastHealthCheckStartMs >= HEALTH_CHECK_INTERVAL_MS)) {
+        triggerHealthCheckNow();
+    }
+
+    // 4. Nicht-blockierende Health-Check State Machine abarbeiten
+    if (_checkInProgress) {
+        processHealthStateMachine(now);
+    }
+}
+
+void LoraHandler::processIncomingPackets() {
+#ifndef MOCK_LORA
+    if (!_radioReady || !_rxInterruptFlag) {
+        return;
+    }
+    _rxInterruptFlag = false;
+
+    uint8_t buffer[MAX_LORA_PACKET_BYTES];
+    size_t len = _radio->getPacketLength();
+    if (len == 0 || len > MAX_LORA_PACKET_BYTES) {
+        _radio->startReceive();
+        return;
+    }
+
+    int state = _radio->readData(buffer, len);
+    if (state == RADIOLIB_ERR_NONE) {
+        float rssi = _radio->getRSSI();
+        float snr = _radio->getSNR();
+        _packetsReceived++;
+
+        // 1. Immer als passives Observer-Paket an CoreScope weiterleiten
+        publishReceivedPacket(buffer, len, rssi, snr);
+
+        // 2. Debug-Log fuer jede empfangene PAYLOAD_TYPE_RESPONSE (alle Route-Types: FLOOD/DIRECT/T_FLOOD/T_DIRECT)
+        const MeshCoreProto::ResponseHeaderInfo respInfo = MeshCoreProto::inspectResponseHeader(buffer, len);
+        if (respInfo.isResponse) {
+            if (respInfo.validFrame) {
+                Serial.printf("[LORA][RESP] route=%s len=%uB path=%ux%uB dest=0x%02X src=0x%02X\n",
+                              MeshCoreProto::routeTypeName(respInfo.routeType),
+                              static_cast<unsigned>(len),
+                              static_cast<unsigned>(respInfo.hopCount),
+                              static_cast<unsigned>(respInfo.hashSize),
+                              respInfo.destHash,
+                              respInfo.srcHash);
+            } else {
+                Serial.printf("[LORA][RESP] ungueltiger Frame: route=%s len=%uB\n",
+                              MeshCoreProto::routeTypeName(respInfo.routeType),
+                              static_cast<unsigned>(len));
+            }
+        }
+
+        // 3. Falls ein Health-Check auf eine Antwort wartet, Paket pruefen (unabhaengig vom route_type)
+        if (_hcState == HealthState::WAIT_LOGIN ||
+            _hcState == HealthState::WAIT_STATUS ||
+            _hcState == HealthState::WAIT_TELEMETRY ||
+            _hcState == HealthState::WAIT_OWNER_INFO) {
+            handleHealthResponsePacket(buffer, len, rssi, snr);
+        }
+    } else if (state != RADIOLIB_ERR_CRC_MISMATCH) {
+        Serial.printf("[LORA] RX-Fehler, Code: %d\n", state);
+    }
+
+    _radio->startReceive();
+#endif
+}
+
+void LoraHandler::handleHealthResponsePacket(const uint8_t* packet, size_t len, float rssi, float snr) {
+    const MeshCoreProto::ResponseHeaderInfo info = MeshCoreProto::inspectResponseHeader(packet, len);
+    if (!info.isResponse || !info.validFrame) {
+        return;
+    }
+
+    const unsigned long now = millis();
+    const bool hashMatch = (info.destHash == _ownPubBytes[0] && info.srcHash == _remotePubBytes[0]);
+
+    if (_hcState == HealthState::WAIT_LOGIN) {
+        bool isAdmin = false;
+        uint8_t respCode = 0xFF;
+        bool macOk = false;
+        bool loginOk = MeshCoreProto::parseLoginResponsePacket(
+            packet, len, _ownPubBytes, _remotePubBytes, _sharedSecret, isAdmin, &respCode, &macOk);
+
+        Serial.printf("[HEALTH][RESP] Login-Check: route=%s len=%uB dest=0x%02X(exp 0x%02X) src=0x%02X(exp 0x%02X) mac=%s code=0x%02X\n",
+                      MeshCoreProto::routeTypeName(info.routeType),
+                      static_cast<unsigned>(len),
+                      info.destHash, _ownPubBytes[0],
+                      info.srcHash, _remotePubBytes[0],
+                      macOk ? "OK" : "FAIL",
+                      respCode);
+
+        if (!loginOk) {
+            if (hashMatch) {
+                EventLog::instance().logf("HEALTH", "warn",
+                                          "RESP %s (%uB, %02X->%02X) Login abgelehnt (MAC=%s, code=0x%02X)",
+                                          MeshCoreProto::routeTypeName(info.routeType),
+                                          static_cast<unsigned>(len),
+                                          info.srcHash, info.destHash,
+                                          macOk ? "OK" : "FAIL",
+                                          respCode);
+            }
+            return;
+        }
+
+        const uint32_t rttMs = static_cast<uint32_t>(now - _reqSentMs);
+        auto& session = _repeaterCache[_activeResult.repeaterPubkey];
+        session.is_logged_in = true;
+        session.last_login_ms = now;
+
+        const char* modeLabel = (isAdmin || !_activeRepeater.adminPass.isEmpty()) ? "Admin" : "Guest";
+        Serial.printf("[HEALTH] Login OK (%s) fuer '%s' (route=%s, RTT=%ums)\n",
+                      modeLabel, _activeRepeater.name.c_str(),
+                      MeshCoreProto::routeTypeName(info.routeType), rttMs);
+        EventLog::instance().log("HEALTH", "ok",
+                                 _activeRepeater.name + " Login OK (" + String(modeLabel) + ", " +
+                                     String(MeshCoreProto::routeTypeName(info.routeType)) + ", " +
+                                     String(rttMs) + "ms)",
+                                 true, rssi, snr);
+
+        _loginAttempt = 1;
+        _hcState = _postLoginState;
+        _stateEnteredMs = now;
+        return;
+    }
+
+    uint8_t body[200];
+    bool macOk = false;
+    size_t bodyLen = MeshCoreProto::parseResponsePacket(
+        packet,
+        len,
+        _ownPubBytes,
+        _remotePubBytes,
+        _sharedSecret,
+        _pendingTag,
+        body,
+        sizeof(body),
+        &macOk
+    );
+
+    Serial.printf("[HEALTH][RESP] REQ-Check: route=%s len=%uB dest=0x%02X(exp 0x%02X) src=0x%02X(exp 0x%02X) mac=%s body=%uB\n",
+                  MeshCoreProto::routeTypeName(info.routeType),
+                  static_cast<unsigned>(len),
+                  info.destHash, _ownPubBytes[0],
+                  info.srcHash, _remotePubBytes[0],
+                  macOk ? "OK" : "FAIL",
+                  static_cast<unsigned>(bodyLen));
+
+    if (bodyLen == 0) {
+        if (hashMatch) {
+            EventLog::instance().logf("HEALTH", "warn",
+                                      "RESP %s (%uB, %02X->%02X) ignoriert (MAC=%s / Tag-Mismatch)",
+                                      MeshCoreProto::routeTypeName(info.routeType),
+                                      static_cast<unsigned>(len),
+                                      info.srcHash, info.destHash,
+                                      macOk ? "OK" : "FAIL");
+        }
+        return;
+    }
+
+    const uint32_t rttMs = static_cast<uint32_t>(now - _reqSentMs);
+
+    if (_hcState == HealthState::WAIT_STATUS) {
+        _activeResult.online = true;
+        _activeResult.rttMs = rttMs;
+        _activeResult.rssi = rssi;
+        _activeResult.snr = snr;
+        MeshCoreProto::parseRepeaterStats(body, bodyLen, _activeResult.status);
+
+        Serial.printf("[HEALTH] Status-Antwort von '%s' (RTT=%ums, batt=%umV, up=%us, nf=%d)\n",
+                      _activeRepeater.name.c_str(),
+                      rttMs,
+                      _activeResult.status.battMv,
+                      _activeResult.status.uptimeS,
+                      _activeResult.status.noiseFloor);
+        EventLog::instance().log("HEALTH", "ok",
+                                 _activeRepeater.name + " Status OK (" + String(rttMs) + "ms, " +
+                                     String(_activeResult.status.battMv) + "mV)",
+                                 true, rssi, snr);
+
+        _reqAttempt = 1;
+        _hcState = HealthState::SEND_TELEMETRY;
+        _stateEnteredMs = now;
+    } else if (_hcState == HealthState::WAIT_TELEMETRY) {
+        _activeResult.telemetryRaw.assign(body, body + bodyLen);
+        Serial.printf("[HEALTH] Telemetrie-Antwort von '%s' (%u Bytes, RTT=%ums)\n",
+                      _activeRepeater.name.c_str(),
+                      static_cast<unsigned>(bodyLen),
+                      rttMs);
+        EventLog::instance().log("HEALTH", "ok",
+                                 _activeRepeater.name + " Telemetrie OK (" + String(bodyLen) + "B, " +
+                                     String(rttMs) + "ms)",
+                                 true, rssi, snr);
+
+        _reqAttempt = 1;
+        String key = _activeRepeater.pubkey;
+        key.toUpperCase();
+        if (isOwnerInfoDue(key)) {
+            _hcState = HealthState::SEND_OWNER_INFO;
+        } else {
+            _hcState = HealthState::FINISH_REPEATER;
+        }
+        _stateEnteredMs = now;
+    } else if (_hcState == HealthState::WAIT_OWNER_INFO) {
+        String info = MeshCoreProto::parseOwnerInfo(body, bodyLen);
+        String key = _activeRepeater.pubkey;
+        key.toUpperCase();
+        if (!info.isEmpty()) {
+            _activeResult.ownerInfo = info;
+            _repeaterCache[key].lastOwnerInfo = info;
+            _repeaterCache[key].lastOwnerInfoEpoch = time(nullptr);
+        }
+        Serial.printf("[HEALTH] Owner-Info von '%s': '%s'\n",
+                      _activeRepeater.name.c_str(),
+                      _activeResult.ownerInfo.c_str());
+        EventLog::instance().log("HEALTH", "ok",
+                                 _activeRepeater.name + " Owner-Info: " + _activeResult.ownerInfo,
+                                 true, rssi, snr);
+
+        _reqAttempt = 1;
+        _hcState = HealthState::FINISH_REPEATER;
+        _stateEnteredMs = now;
+    }
+}
+
+void LoraHandler::processHealthStateMachine(unsigned long now) {
+    switch (_hcState) {
+        case HealthState::IDLE:
+            _checkInProgress = false;
+            return;
+
+        case HealthState::PREPARE_NEXT: {
+            if (_stateEnteredMs != 0 && (now - _stateEnteredMs) < INTER_REPEATER_DELAY_MS) {
+                return;
+            }
+            if (_currentQueueIndex >= _checkQueue.size()) {
+                finishCheckRun(now);
+                return;
+            }
+
+            _activeRepeater = _checkQueue[_currentQueueIndex];
+            _activeResult = RepeaterHealthResult{};
+            _activeResult.repeaterName = _activeRepeater.name;
+            _activeResult.repeaterPubkey = _activeRepeater.pubkey;
+            _activeResult.repeaterPubkey.toUpperCase();
+            _activeResult.timestamp = time(nullptr);
+
+            // Letzte bekannte Owner-Info aus Cache uebernehmen
+            auto it = _repeaterCache.find(_activeResult.repeaterPubkey);
+            if (it != _repeaterCache.end()) {
+                _activeResult.ownerInfo = it->second.lastOwnerInfo;
+            }
+
+#ifdef MOCK_LORA
+            runMockRepeaterCheck(_activeRepeater);
+            _hcState = HealthState::FINISH_REPEATER;
+            _stateEnteredMs = now;
+            return;
+#else
+            if (!_radioReady || !prepareCryptoForActiveRepeater()) {
+                Serial.printf("[HEALTH] Ueberspringe '%s' (Radio nicht bereit oder ungueltiger PubKey).\n",
+                              _activeRepeater.name.c_str());
+                _activeResult.online = false;
+                _hcState = HealthState::FINISH_REPEATER;
+                _stateEnteredMs = now;
+                return;
+            }
+
+            _loginAttempt = 1;
+            _reqAttempt = 1;
+            const bool alreadyLoggedIn = _repeaterCache[_activeResult.repeaterPubkey].is_logged_in;
+            if (!alreadyLoggedIn) {
+                _postLoginState = HealthState::SEND_STATUS;
+                _hcState = HealthState::SEND_LOGIN;
+            } else {
+                _hcState = HealthState::SEND_STATUS;
+            }
+            _stateEnteredMs = now;
+            return;
+#endif
+        }
+
+        case HealthState::SEND_LOGIN: {
+            if (sendLoginReq(_activeRepeater)) {
+                _hcState = HealthState::WAIT_LOGIN;
+                _stateEnteredMs = now;
+            } else {
+                _repeaterCache[_activeResult.repeaterPubkey].is_logged_in = false;
+                if (_postLoginState == HealthState::SEND_STATUS) {
+                    _activeResult.online = false;
+                }
+                _hcState = HealthState::FINISH_REPEATER;
+                _stateEnteredMs = now;
+            }
+            return;
+        }
+
+        case HealthState::WAIT_LOGIN: {
+            if (now - _stateEnteredMs >= HEALTH_REQ_TIMEOUT_MS) {
+                _repeaterCache[_activeResult.repeaterPubkey].is_logged_in = false;
+                if (_loginAttempt < HEALTH_MAX_ATTEMPTS) {
+                    Serial.printf("[HEALTH] Login Timeout bei '%s' (Versuch %u/%u) -> Retry in %lus.\n",
+                                  _activeRepeater.name.c_str(),
+                                  _loginAttempt, HEALTH_MAX_ATTEMPTS,
+                                  HEALTH_RETRY_DELAY_MS / 1000UL);
+                    EventLog::instance().logf("HEALTH", "warn", "%s Login Timeout (Versuch %u/%u) -> Retry in %lus",
+                                              _activeRepeater.name.c_str(),
+                                              _loginAttempt, HEALTH_MAX_ATTEMPTS,
+                                              HEALTH_RETRY_DELAY_MS / 1000UL);
+                    _loginAttempt++;
+                    _retryTargetState = HealthState::SEND_LOGIN;
+                    _hcState = HealthState::RETRY_BACKOFF;
+                    _stateEnteredMs = now;
+                } else {
+                    Serial.printf("[HEALTH] Login fehlgeschlagen fuer '%s' nach %u/%u Versuchen.\n",
+                                  _activeRepeater.name.c_str(), HEALTH_MAX_ATTEMPTS, HEALTH_MAX_ATTEMPTS);
+                    EventLog::instance().logf("HEALTH", "error", "%s Login fehlgeschlagen (%u/%u)",
+                                              _activeRepeater.name.c_str(), HEALTH_MAX_ATTEMPTS, HEALTH_MAX_ATTEMPTS);
+                    _loginAttempt = 1;
+                    if (_postLoginState == HealthState::SEND_STATUS) {
+                        _activeResult.online = false;
+                        _hcState = HealthState::FINISH_REPEATER;
+                    } else if (_postLoginState == HealthState::SEND_TELEMETRY) {
+                        _reqAttempt = 1;
+                        String key = _activeResult.repeaterPubkey;
+                        _hcState = isOwnerInfoDue(key) ? HealthState::SEND_OWNER_INFO : HealthState::FINISH_REPEATER;
+                    } else {
+                        _hcState = HealthState::FINISH_REPEATER;
+                    }
+                    _stateEnteredMs = now;
+                }
+            }
+            return;
+        }
+
+        case HealthState::SEND_STATUS: {
+            if (sendMeshCoreRequest(MeshCoreProto::REQ_TYPE_GET_STATUS)) {
+                _hcState = HealthState::WAIT_STATUS;
+                _stateEnteredMs = now;
+            } else {
+                _activeResult.online = false;
+                _hcState = HealthState::FINISH_REPEATER;
+                _stateEnteredMs = now;
+            }
+            return;
+        }
+
+        case HealthState::WAIT_STATUS: {
+            if (now - _stateEnteredMs >= HEALTH_REQ_TIMEOUT_MS) {
+                if (_reqAttempt < HEALTH_MAX_ATTEMPTS) {
+                    const uint8_t failedAttempt = _reqAttempt;
+                    _reqAttempt++;
+                    auto& session = _repeaterCache[_activeResult.repeaterPubkey];
+                    if (failedAttempt == 1 && session.is_logged_in) {
+                        session.is_logged_in = false;
+                        _loginAttempt = 1;
+                        _postLoginState = HealthState::SEND_STATUS;
+                        _retryTargetState = HealthState::SEND_LOGIN;
+                        _hcState = HealthState::RETRY_BACKOFF;
+                        _stateEnteredMs = now;
+                        Serial.printf("[HEALTH] Status Timeout bei '%s' (Versuch %u/%u) -> Auto-Re-Login in %lus.\n",
+                                      _activeRepeater.name.c_str(), failedAttempt, HEALTH_MAX_ATTEMPTS,
+                                      HEALTH_RETRY_DELAY_MS / 1000UL);
+                        EventLog::instance().logf("HEALTH", "warn", "%s Status Timeout (%u/%u) -> Auto-Re-Login",
+                                                  _activeRepeater.name.c_str(), failedAttempt, HEALTH_MAX_ATTEMPTS);
+                    } else {
+                        _retryTargetState = HealthState::SEND_STATUS;
+                        _hcState = HealthState::RETRY_BACKOFF;
+                        _stateEnteredMs = now;
+                        Serial.printf("[HEALTH] Status Timeout bei '%s' (Versuch %u/%u) -> Retry in %lus.\n",
+                                      _activeRepeater.name.c_str(), failedAttempt, HEALTH_MAX_ATTEMPTS,
+                                      HEALTH_RETRY_DELAY_MS / 1000UL);
+                        EventLog::instance().logf("HEALTH", "warn", "%s Status Timeout (Versuch %u/%u) -> Retry",
+                                                  _activeRepeater.name.c_str(), failedAttempt, HEALTH_MAX_ATTEMPTS);
+                    }
+                } else {
+                    Serial.printf("[HEALTH] Repeater '%s' offline (Status nach %u/%u Versuchen).\n",
+                                  _activeRepeater.name.c_str(), HEALTH_MAX_ATTEMPTS, HEALTH_MAX_ATTEMPTS);
+                    EventLog::instance().logf("HEALTH", "error", "%s OFFLINE (Status %u/%u fehlgeschlagen)",
+                                              _activeRepeater.name.c_str(), HEALTH_MAX_ATTEMPTS, HEALTH_MAX_ATTEMPTS);
+                    _activeResult.online = false;
+                    _reqAttempt = 1;
+                    _hcState = HealthState::FINISH_REPEATER;
+                    _stateEnteredMs = now;
+                }
+            }
+            return;
+        }
+
+        case HealthState::SEND_TELEMETRY: {
+            const uint8_t permMask[4] = {0x00, 0x00, 0x00, 0x00};
+            if (sendMeshCoreRequest(MeshCoreProto::REQ_TYPE_GET_TELEMETRY_DATA, permMask, sizeof(permMask))) {
+                _hcState = HealthState::WAIT_TELEMETRY;
+                _stateEnteredMs = now;
+            } else {
+                _reqAttempt = 1;
+                String key = _activeResult.repeaterPubkey;
+                _hcState = isOwnerInfoDue(key) ? HealthState::SEND_OWNER_INFO : HealthState::FINISH_REPEATER;
+                _stateEnteredMs = now;
+            }
+            return;
+        }
+
+        case HealthState::WAIT_TELEMETRY: {
+            if (now - _stateEnteredMs >= HEALTH_REQ_TIMEOUT_MS) {
+                if (_reqAttempt < HEALTH_MAX_ATTEMPTS) {
+                    const uint8_t failedAttempt = _reqAttempt;
+                    _reqAttempt++;
+                    auto& session = _repeaterCache[_activeResult.repeaterPubkey];
+                    if (failedAttempt == 1 && session.is_logged_in) {
+                        session.is_logged_in = false;
+                        _loginAttempt = 1;
+                        _postLoginState = HealthState::SEND_TELEMETRY;
+                        _retryTargetState = HealthState::SEND_LOGIN;
+                        _hcState = HealthState::RETRY_BACKOFF;
+                        _stateEnteredMs = now;
+                        Serial.printf("[HEALTH] Telemetrie Timeout bei '%s' (Versuch %u/%u) -> Auto-Re-Login.\n",
+                                      _activeRepeater.name.c_str(), failedAttempt, HEALTH_MAX_ATTEMPTS);
+                        EventLog::instance().logf("HEALTH", "warn", "%s Telemetrie Timeout (%u/%u) -> Auto-Re-Login",
+                                                  _activeRepeater.name.c_str(), failedAttempt, HEALTH_MAX_ATTEMPTS);
+                    } else {
+                        _retryTargetState = HealthState::SEND_TELEMETRY;
+                        _hcState = HealthState::RETRY_BACKOFF;
+                        _stateEnteredMs = now;
+                        EventLog::instance().logf("HEALTH", "warn", "%s Telemetrie Timeout (Versuch %u/%u) -> Retry",
+                                                  _activeRepeater.name.c_str(), failedAttempt, HEALTH_MAX_ATTEMPTS);
+                    }
+                } else {
+                    Serial.printf("[HEALTH] Keine Telemetrie von '%s' nach %u/%u Versuchen.\n",
+                                  _activeRepeater.name.c_str(), HEALTH_MAX_ATTEMPTS, HEALTH_MAX_ATTEMPTS);
+                    EventLog::instance().logf("HEALTH", "warn", "%s keine Telemetrie (%u/%u)",
+                                              _activeRepeater.name.c_str(), HEALTH_MAX_ATTEMPTS, HEALTH_MAX_ATTEMPTS);
+                    _reqAttempt = 1;
+                    String key = _activeResult.repeaterPubkey;
+                    _hcState = isOwnerInfoDue(key) ? HealthState::SEND_OWNER_INFO : HealthState::FINISH_REPEATER;
+                    _stateEnteredMs = now;
+                }
+            }
+            return;
+        }
+
+        case HealthState::SEND_OWNER_INFO: {
+            if (sendMeshCoreRequest(MeshCoreProto::REQ_TYPE_GET_OWNER_INFO)) {
+                _hcState = HealthState::WAIT_OWNER_INFO;
+                _stateEnteredMs = now;
+            } else {
+                _reqAttempt = 1;
+                _hcState = HealthState::FINISH_REPEATER;
+                _stateEnteredMs = now;
+            }
+            return;
+        }
+
+        case HealthState::WAIT_OWNER_INFO: {
+            if (now - _stateEnteredMs >= HEALTH_REQ_TIMEOUT_MS) {
+                if (_reqAttempt < HEALTH_MAX_ATTEMPTS) {
+                    const uint8_t failedAttempt = _reqAttempt;
+                    _reqAttempt++;
+                    auto& session = _repeaterCache[_activeResult.repeaterPubkey];
+                    if (failedAttempt == 1 && session.is_logged_in) {
+                        session.is_logged_in = false;
+                        _loginAttempt = 1;
+                        _postLoginState = HealthState::SEND_OWNER_INFO;
+                        _retryTargetState = HealthState::SEND_LOGIN;
+                        _hcState = HealthState::RETRY_BACKOFF;
+                        _stateEnteredMs = now;
+                        Serial.printf("[HEALTH] Owner-Info Timeout bei '%s' (Versuch %u/%u) -> Auto-Re-Login.\n",
+                                      _activeRepeater.name.c_str(), failedAttempt, HEALTH_MAX_ATTEMPTS);
+                        EventLog::instance().logf("HEALTH", "warn", "%s Owner-Info Timeout (%u/%u) -> Auto-Re-Login",
+                                                  _activeRepeater.name.c_str(), failedAttempt, HEALTH_MAX_ATTEMPTS);
+                    } else {
+                        _retryTargetState = HealthState::SEND_OWNER_INFO;
+                        _hcState = HealthState::RETRY_BACKOFF;
+                        _stateEnteredMs = now;
+                        EventLog::instance().logf("HEALTH", "warn", "%s Owner-Info Timeout (Versuch %u/%u) -> Retry",
+                                                  _activeRepeater.name.c_str(), failedAttempt, HEALTH_MAX_ATTEMPTS);
+                    }
+                } else {
+                    Serial.printf("[HEALTH] Keine Owner-Info von '%s' nach %u/%u Versuchen.\n",
+                                  _activeRepeater.name.c_str(), HEALTH_MAX_ATTEMPTS, HEALTH_MAX_ATTEMPTS);
+                    EventLog::instance().logf("HEALTH", "warn", "%s keine Owner-Info (%u/%u)",
+                                              _activeRepeater.name.c_str(), HEALTH_MAX_ATTEMPTS, HEALTH_MAX_ATTEMPTS);
+                    _reqAttempt = 1;
+                    _hcState = HealthState::FINISH_REPEATER;
+                    _stateEnteredMs = now;
+                }
+            }
+            return;
+        }
+
+        case HealthState::RETRY_BACKOFF: {
+            if (now - _stateEnteredMs >= HEALTH_RETRY_DELAY_MS) {
+                _hcState = _retryTargetState;
+                _stateEnteredMs = now;
+            }
+            return;
+        }
+
+        case HealthState::FINISH_REPEATER: {
+            _activeResult.timestamp = time(nullptr);
+            _checkedInCurrentRun++;
+            if (_activeResult.online) {
+                _onlineInCurrentRun++;
+            }
+
+            // Cache fuer Status-Tab aktualisieren
+            auto& entry = _repeaterCache[_activeResult.repeaterPubkey];
+            entry.hasResult = true;
+            entry.online = _activeResult.online;
+            entry.rttMs = _activeResult.rttMs;
+            entry.rssi = _activeResult.rssi;
+            entry.snr = _activeResult.snr;
+            entry.lastCheckEpoch = _activeResult.timestamp;
+            if (_activeResult.online && _activeResult.status.valid) {
+                entry.status = _activeResult.status;
+            }
+            if (!_activeResult.telemetryRaw.empty()) {
+                entry.telemetryRaw = _activeResult.telemetryRaw;
+            }
+            if (!_activeResult.ownerInfo.isEmpty()) {
+                entry.lastOwnerInfo = _activeResult.ownerInfo;
+            }
+
+            publishRepeaterHealth(_activeResult);
+
+            _currentQueueIndex++;
+            _hcState = HealthState::PREPARE_NEXT;
+            _stateEnteredMs = now;
+            return;
+        }
+    }
+}
+
+void LoraHandler::finishCheckRun(unsigned long now) {
+    _checkInProgress = false;
+    _hcState = HealthState::IDLE;
+    _lastHealthCheckMillis = now;
+    _lastHealthCheckEpoch = time(nullptr);
+    _healthChecksCompleted++;
+
+    if (_checkedInCurrentRun == 0) {
+        _lastHealthCheckSummary = "Keine aktiven Repeater konfiguriert";
+    } else {
+        _lastHealthCheckSummary = String(_onlineInCurrentRun) + "/" +
+                                  String(_checkedInCurrentRun) + " online" +
+                                  (_singleTargetMode ? " (manuell)" : "");
+    }
+    Serial.printf("[SCHEDULER] Health-Check abgeschlossen: %s\n", _lastHealthCheckSummary.c_str());
+}
+
+bool LoraHandler::prepareCryptoForActiveRepeater() {
+    const auto& cfg = _configManager.getConfig();
+    uint8_t ownPrivBytes[32];
+
+    if (!MeshCoreProto::hexToBytes(cfg.privateKey, ownPrivBytes, 32) ||
+        !MeshCoreProto::hexToBytes(cfg.publicKey, _ownPubBytes, 32) ||
+        !MeshCoreProto::hexToBytes(_activeRepeater.pubkey, _remotePubBytes, 32)) {
+        memset(ownPrivBytes, 0, sizeof(ownPrivBytes));
+        return false;
+    }
+
+    bool ok = MeshCoreProto::calcSharedSecret(_sharedSecret, ownPrivBytes, _remotePubBytes);
+    memset(ownPrivBytes, 0, sizeof(ownPrivBytes));
+
+    _activePathLen = encodePathToBytes(_activeRepeater.path, _activePathBytes, sizeof(_activePathBytes));
+    return ok;
+}
+
+bool LoraHandler::sendLoginReq(const RepeaterConfig& repeater) {
+    uint32_t ts = static_cast<uint32_t>(time(nullptr));
+    if (ts < 1700000000UL) {
+        ts = static_cast<uint32_t>(millis() / 1000UL);
+    }
+
+    uint8_t packet[MeshCoreProto::MAX_PACKET_SIZE];
+    size_t packetLen = MeshCoreProto::buildDirectLoginPacket(
+        packet,
+        sizeof(packet),
+        _ownPubBytes,
+        _remotePubBytes,
+        _sharedSecret,
+        _activePathBytes,
+        _activePathLen,
+        ts,
+        repeater.adminPass
+    );
+
+    if (packetLen == 0) {
+        Serial.printf("[HEALTH] FEHLER beim ANON_REQ Login-Paketbau fuer '%s'.\n", repeater.name.c_str());
+        EventLog::instance().logf("HEALTH", "error", "%s Login-Paketbau fehlgeschlagen", repeater.name.c_str());
+        return false;
+    }
+
+    const char* modeLabel = repeater.adminPass.isEmpty() ? "Guest" : "Admin";
+    Serial.printf("[HEALTH] Sende ANON_REQ Login (%s) an '%s' (Versuch %u/%u, %uB, hdr=0x%02X, path_len=0x%02X)\n",
+                  modeLabel,
+                  repeater.name.c_str(),
+                  _loginAttempt,
+                  HEALTH_MAX_ATTEMPTS,
+                  static_cast<unsigned>(packetLen),
+                  packet[0],
+                  packet[1]);
+    EventLog::instance().logf("HEALTH", "info", "%s Login (%s, Versuch %u/%u)",
+                              repeater.name.c_str(),
+                              modeLabel,
+                              _loginAttempt,
+                              HEALTH_MAX_ATTEMPTS);
+
+    _reqSentMs = millis();
+    return transmitRawPacket(packet, packetLen);
+}
+
+bool LoraHandler::sendMeshCoreRequest(uint8_t reqType, const uint8_t* extraData, size_t extraLen) {
+    // Eindeutiger 4-Byte Tag (Unix-Timestamp oder monotonic fallback)
+    uint32_t tag = static_cast<uint32_t>(time(nullptr));
+    if (tag <= _pendingTag) {
+        tag = _pendingTag + 1;
+    }
+    _pendingTag = tag;
+    _pendingReqType = reqType;
+
+    uint8_t packet[MeshCoreProto::MAX_PACKET_SIZE];
+    size_t packetLen = MeshCoreProto::buildDirectRequestPacket(
+        packet,
+        sizeof(packet),
+        _ownPubBytes,
+        _remotePubBytes,
+        _sharedSecret,
+        _activePathBytes,
+        _activePathLen,
+        tag,
+        reqType,
+        extraData,
+        extraLen
+    );
+
+    if (packetLen == 0) {
+        Serial.printf("[HEALTH] FEHLER beim Paketbau (reqType=0x%02X).\n", reqType);
+        return false;
+    }
+
+    const char* reqName = (reqType == MeshCoreProto::REQ_TYPE_GET_STATUS)
+                              ? "Status"
+                              : (reqType == MeshCoreProto::REQ_TYPE_GET_TELEMETRY_DATA ? "Telemetrie" : "Owner-Info");
+    Serial.printf("[HEALTH] Sende MeshCore %s (0x%02X) an '%s' (Versuch %u/%u, %uB, %u Hops, %s, tag=%lu)\n",
+                  reqName,
+                  reqType,
+                  _activeRepeater.name.c_str(),
+                  _reqAttempt,
+                  HEALTH_MAX_ATTEMPTS,
+                  static_cast<unsigned>(packetLen),
+                  static_cast<unsigned>(_activePathLen / 2),
+                  _activeRepeater.adminPass.isEmpty() ? "Gastmodus" : "Admin",
+                  static_cast<unsigned long>(tag));
+    EventLog::instance().logf("HEALTH", "info", "%s %s gesendet (Versuch %u/%u)",
+                              _activeRepeater.name.c_str(),
+                              reqName,
+                              _reqAttempt,
+                              HEALTH_MAX_ATTEMPTS);
+
+    _reqSentMs = millis();
+    return transmitRawPacket(packet, packetLen);
+}
+
+bool LoraHandler::transmitRawPacket(const uint8_t* packet, size_t len) {
+#ifdef MOCK_LORA
+    (void)packet;
+    (void)len;
+    return true;
+#else
+    if (!_radioReady || !_radio) {
+        return false;
+    }
+    _rxInterruptFlag = false;
+    int txState = _radio->transmit(const_cast<uint8_t*>(packet), len);
+
+    // Sofort nach TX wieder in den RX-Modus schalten, um Antworten <1s nicht zu verpassen
+    _rxInterruptFlag = false;
+    int rxState = _radio->startReceive();
+    if (rxState != RADIOLIB_ERR_NONE) {
+        Serial.printf("[LORA] WARNUNG: startReceive() nach TX fehlgeschlagen, Code: %d\n", rxState);
+    }
+
+    if (txState != RADIOLIB_ERR_NONE) {
+        Serial.printf("[LORA] TX-Fehler, Code: %d\n", txState);
+        return false;
+    }
+    return true;
+#endif
+}
+
+bool LoraHandler::isOwnerInfoDue(const String& pubkeyKey) const {
+    if (_manualTrigger) {
+        return true;
+    }
+    auto it = _repeaterCache.find(pubkeyKey);
+    if (it == _repeaterCache.end() || it->second.lastOwnerInfo.isEmpty()) {
+        return true;
+    }
+    time_t nowEpoch = time(nullptr);
+    if (nowEpoch < 1700000000L) {
+        return false;
+    }
+    return (nowEpoch - it->second.lastOwnerInfoEpoch) >= OWNER_INFO_INTERVAL_S;
+}
+
+void LoraHandler::runMockRepeaterCheck(const RepeaterConfig& rep) {
+    uint8_t rawPathBytes[64];
+    const size_t rawPathLen = encodePathToBytes(rep.path, rawPathBytes, sizeof(rawPathBytes));
+
+    String key = _activeResult.repeaterPubkey;
+    auto& session = _repeaterCache[key];
+    if (!session.is_logged_in) {
+        session.is_logged_in = true;
+        session.last_login_ms = millis();
+        const char* modeLabel = rep.adminPass.isEmpty() ? "Guest" : "Admin";
+        EventLog::instance().logf("HEALTH", "ok", "%s Login OK (%s, Mock)", rep.name.c_str(), modeLabel);
+    }
+
+    Serial.printf("[LORA][MOCK] MeshCore Health-Check '%s' (%u Path-Bytes)\n",
+                  rep.name.c_str(), static_cast<unsigned>(rawPathLen));
+
+    _activeResult.online = true;
+    _activeResult.rttMs = 220 + static_cast<uint32_t>(random(0, 280));
+    _activeResult.rssi = -78.0f - static_cast<float>(random(0, 150)) / 10.0f;
+    _activeResult.snr = 6.5f - static_cast<float>(random(0, 50)) / 10.0f;
+
+    _activeResult.status.valid = true;
+    _activeResult.status.battMv = 4080 + static_cast<uint16_t>(random(0, 120));
+    _activeResult.status.txQueueLen = 0;
+    _activeResult.status.noiseFloor = -114;
+    _activeResult.status.lastRssi = -82;
+    _activeResult.status.packetsRecv = 1420 + static_cast<uint32_t>(random(0, 50));
+    _activeResult.status.packetsSent = 980 + static_cast<uint32_t>(random(0, 40));
+    _activeResult.status.airTimeS = 38;
+    _activeResult.status.uptimeS = 86400UL * 14UL + 10800UL + static_cast<uint32_t>(millis() / 1000UL);
+    _activeResult.status.sentFlood = 610;
+    _activeResult.status.sentDirect = 370;
+    _activeResult.status.recvFlood = 1020;
+    _activeResult.status.recvDirect = 400;
+    _activeResult.status.errEvents = 0;
+    _activeResult.status.lastSnr = 6.25f;
+    _activeResult.status.directDups = 4;
+    _activeResult.status.floodDups = 19;
+    _activeResult.status.hasRxAirTime = true;
+    _activeResult.status.rxAirTimeS = 145;
+    MeshCoreProto::computeDerivedStats(_activeResult.status);
+
+    // Beispiel-CayenneLPP: Ch1 Temp 12.4C (01 67 00 7C) + Ch1 Humidity 54.5% (01 68 6D) + Ch2 Voltage 4.12V (02 74 01 9C)
+    const uint8_t mockLpp[] = {0x01, 0x67, 0x00, 0x7C, 0x01, 0x68, 0x6D, 0x02, 0x74, 0x01, 0x9C};
+    _activeResult.telemetryRaw.assign(mockLpp, mockLpp + sizeof(mockLpp));
+
+    if (isOwnerInfoDue(key)) {
+        _activeResult.ownerInfo = "CarinthiaMesh Mock Owner (" + rep.name + ")";
+        _repeaterCache[key].lastOwnerInfo = _activeResult.ownerInfo;
+        _repeaterCache[key].lastOwnerInfoEpoch = time(nullptr);
+    }
+}
+
+void LoraHandler::publishReceivedPacket(const uint8_t* data, size_t len, float rssi, float snr) {
+    EventLog::instance().log("RX", "info",
+                             "LoRa Paket empfangen (" + String(len) + " Bytes)",
+                             true, rssi, snr);
+
+    if (!_publishFn || !_connectedFn || !_connectedFn()) {
+        Serial.printf("[LORA] Paket empfangen (%u Bytes, RSSI=%.1f, SNR=%.1f) - MQTT getrennt.\n",
+                      static_cast<unsigned>(len), rssi, snr);
+        return;
+    }
+
+    const auto& cfg = _configManager.getConfig();
+    const String topic = _configManager.getResolvedPacketsTopic();
+
+    JsonDocument doc;
+    doc["origin"] = cfg.nodeName;
+    doc["origin_id"] = cfg.publicKey;
+    doc["timestamp"] = formatIso8601Utc(time(nullptr));
+    doc["type"] = "PACKET";
+    doc["direction"] = "rx";
+    doc["raw"] = bytesToHex(data, len);
+    doc["SNR"] = snr;
+    doc["RSSI"] = rssi;
+
+    String payload;
+    serializeJson(doc, payload);
+
+    bool ok = _publishFn(topic, payload, false);
+    Serial.printf("[MQTT] Packet RX %s (%uB, RSSI=%.1f, SNR=%.1f) -> %s\n",
+                  topic.c_str(), static_cast<unsigned>(len), rssi, snr, ok ? "OK" : "FEHLER");
+}
+
+void LoraHandler::publishRepeaterHealth(const RepeaterHealthResult& result) {
+    if (!_publishFn || !_connectedFn || !_connectedFn()) {
+        Serial.printf("[MQTT] Getrennt - Health-Payload fuer '%s' nicht gesendet.\n",
+                      result.repeaterName.c_str());
+        return;
+    }
+
+    const auto& cfg = _configManager.getConfig();
+    const String keySegment = result.repeaterPubkey.isEmpty()
+                                  ? sanitizeTopicSegment(result.repeaterName)
+                                  : sanitizeTopicSegment(result.repeaterPubkey);
+    const String topic = _configManager.getResolvedHealthTopic() + "/" + keySegment;
+
+    JsonDocument doc;
+    doc["pubkey"] = result.repeaterPubkey;
+    doc["name"] = result.repeaterName;
+    doc["observer_id"] = cfg.publicKey;
+    doc["timestamp"] = formatIso8601Utc(result.timestamp);
+    doc["online"] = result.online;
+    doc["rtt_ms"] = result.rttMs;
+    doc["rssi"] = result.rssi;
+    doc["snr"] = result.snr;
+
+    JsonObject statusObj = doc["status"].to<JsonObject>();
+    if (result.online && result.status.valid) {
+        statusObj["batt_mv"] = result.status.battMv;
+        if (result.status.battPct >= 0) {
+            statusObj["batt_pct"] = result.status.battPct;
+        } else {
+            statusObj["batt_pct"] = nullptr;
+        }
+        statusObj["tx_queue_len"] = result.status.txQueueLen;
+        statusObj["noise_floor"] = result.status.noiseFloor;
+        statusObj["last_rssi"] = result.status.lastRssi;
+        statusObj["packets_recv"] = result.status.packetsRecv;
+        statusObj["packets_sent"] = result.status.packetsSent;
+        statusObj["air_time_s"] = result.status.airTimeS;
+        statusObj["uptime_s"] = result.status.uptimeS;
+        statusObj["sent_flood"] = result.status.sentFlood;
+        statusObj["sent_direct"] = result.status.sentDirect;
+        statusObj["recv_flood"] = result.status.recvFlood;
+        statusObj["recv_direct"] = result.status.recvDirect;
+        statusObj["err_events"] = result.status.errEvents;
+        statusObj["last_snr"] = result.status.lastSnr;
+        statusObj["direct_dups"] = result.status.directDups;
+        statusObj["flood_dups"] = result.status.floodDups;
+        if (result.status.hasRxAirTime) {
+            statusObj["rx_air_time_s"] = result.status.rxAirTimeS;
+        }
+        statusObj["tx_duty_cycle_pct"] = result.status.txDutyCyclePct;
+        statusObj["rx_duty_cycle_pct"] = result.status.rxDutyCyclePct;
+    }
+
+    JsonObject telemetryObj = doc["telemetry"].to<JsonObject>();
+    if (!result.telemetryRaw.empty()) {
+        MeshCoreProto::decodeCayenneLpp(
+            result.telemetryRaw.data(),
+            result.telemetryRaw.size(),
+            telemetryObj
+        );
+    }
+
+    doc["owner_info"] = result.ownerInfo;
+
+    String payload;
+    serializeJson(doc, payload);
+
+    bool ok = _publishFn(topic, payload, true);
+    Serial.printf("[MQTT] Health (retain=1) %s -> %s (%s)\n",
+                  topic.c_str(), ok ? "OK" : "FEHLER", payload.c_str());
+    EventLog::instance().logf("MQTT", ok ? "ok" : "error", "Health %s (%s) -> %s",
+                              result.repeaterName.c_str(),
+                              result.online ? "online" : "offline",
+                              ok ? "gesendet" : "Fehler");
+}
+
+void LoraHandler::publishHeartbeatNow() {
+    if (!_publishFn || !_connectedFn || !_connectedFn()) {
+        return;
+    }
+
+    const auto& cfg = _configManager.getConfig();
+    const String topic = _configManager.getResolvedStatusTopic();
+
+    char radioBuf[32];
+    snprintf(radioBuf, sizeof(radioBuf), "%.3f,%.1f,%u,%u",
+             LORA_FREQ_MHZ, LORA_BW_KHZ, LORA_SF, LORA_CR);
+
+    JsonDocument doc;
+    doc["status"] = "online";
+    doc["origin"] = cfg.nodeName;
+    doc["origin_id"] = cfg.publicKey;
+    doc["timestamp"] = formatIso8601Utc(time(nullptr));
+    doc["model"] = HARDWARE_MODEL;
+    doc["firmware_version"] = FIRMWARE_VERSION;
+    doc["client_version"] = CLIENT_VERSION;
+    doc["radio"] = radioBuf;
+
+    String payload;
+    serializeJson(doc, payload);
+
+    bool ok = _publishFn(topic, payload, true);
+    if (ok) {
+        _lastHeartbeatMs = millis();
+        _initialHeartbeatSent = true;
+    }
+    Serial.printf("[MQTT] Status (retain=1) %s -> %s\n", topic.c_str(), ok ? "OK" : "FEHLER");
+    EventLog::instance().logf("MQTT", ok ? "ok" : "error", "Observer Status -> %s",
+                              ok ? "gesendet" : "Fehler");
+}
+
+size_t LoraHandler::encodePathToBytes(const std::vector<String>& path, uint8_t* outBuf, size_t maxBytes) {
+    if (!outBuf || maxBytes < 2) {
+        return 0;
+    }
+
+    auto hexNibble = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        return -1;
+    };
+
+    size_t written = 0;
+    for (const auto& hop : path) {
+        if (written + 2 > maxBytes) {
+            break;
+        }
+        if (!ConfigManager::isValidHop2Byte(hop)) {
+            continue;
+        }
+        int n0 = hexNibble(hop.charAt(0));
+        int n1 = hexNibble(hop.charAt(1));
+        int n2 = hexNibble(hop.charAt(2));
+        int n3 = hexNibble(hop.charAt(3));
+        if (n0 < 0 || n1 < 0 || n2 < 0 || n3 < 0) {
+            continue;
+        }
+        outBuf[written++] = static_cast<uint8_t>((n0 << 4) | n1);
+        outBuf[written++] = static_cast<uint8_t>((n2 << 4) | n3);
+    }
+    return written;
+}
+
+String LoraHandler::sanitizeTopicSegment(const String& raw) {
+    String out;
+    out.reserve(raw.length());
+    for (size_t i = 0; i < raw.length(); ++i) {
+        char c = raw.charAt(i);
+        if (isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') {
+            out += c;
+        } else {
+            out += '_';
+        }
+    }
+    if (out.isEmpty()) {
+        out = "unnamed";
+    }
+    return out;
+}
+
+String LoraHandler::bytesToHex(const uint8_t* data, size_t len) {
+    return MeshCoreProto::bytesToHex(data, len);
+}
+
+String LoraHandler::formatIso8601Utc(time_t epoch) {
+    struct tm tmUtc;
+    gmtime_r(&epoch, &tmUtc);
+    char buf[24];
+    strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tmUtc);
+    return String(buf);
+}

@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CarinthiaMesh Observer — WebFlasher</title>
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      border-radius: 0px !important;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: #000000;
+      color: #FFFFFF;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+    main {
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 32px 20px;
+    }
+    header {
+      border-bottom: 2px solid #00BEEF;
+      padding-bottom: 14px;
+      margin-bottom: 24px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 22px;
+      color: #00BEEF;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+    .subtitle {
+      color: #AAAAAA;
+      margin-top: 6px;
+    }
+    .box {
+      border: 1px solid #333333;
+      background-color: #0A0A0A;
+      padding: 20px;
+      margin-bottom: 20px;
+    }
+    .box h2 {
+      margin: 0 0 12px 0;
+      font-size: 14px;
+      color: #00BEEF;
+      text-transform: uppercase;
+      border-bottom: 1px solid #222222;
+      padding-bottom: 6px;
+    }
+    ol, ul {
+      margin: 0;
+      padding-left: 20px;
+    }
+    li {
+      margin-bottom: 6px;
+    }
+    code {
+      color: #00BEEF;
+      background-color: #001B24;
+      padding: 2px 5px;
+    }
+    .flash-wrap {
+      margin-top: 16px;
+    }
+    esp-web-install-button {
+      --esp-tools-button-color: #00BEEF;
+      --esp-tools-button-text-color: #000000;
+      --esp-tools-button-border-radius: 0px;
+    }
+    .btn {
+      background-color: #00BEEF;
+      color: #000000;
+      border: 1px solid #00BEEF;
+      padding: 12px 24px;
+      font-family: inherit;
+      font-size: 15px;
+      font-weight: bold;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+    .btn:hover {
+      background-color: #33CEFF;
+    }
+    .note {
+      font-size: 12px;
+      color: #888888;
+      margin-top: 12px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>CarinthiaMesh Observer</h1>
+      <div class="subtitle">WebFlasher fuer Seeed Studio XIAO ESP32-S3 + Wio-SX1262</div>
+    </header>
+
+    <section class="box">
+      <h2>Firmware installieren</h2>
+      <p>
+        Verbinde deinen <strong>Seeed XIAO ESP32-S3</strong> per USB-C mit dem Computer
+        (Chrome, Edge oder Opera erforderlich) und klicke auf den Button:
+      </p>
+      <div class="flash-wrap">
+        <esp-web-install-button manifest="./manifest.json">
+          <button slot="activate" class="btn">Observer jetzt flashen</button>
+          <span slot="unsupported">
+            Dein Browser unterstuetzt kein Web Serial. Bitte Chrome, Edge oder Opera verwenden.
+          </span>
+          <span slot="not-allowed">
+            Web Serial erfordert HTTPS (oder localhost).
+          </span>
+        </esp-web-install-button>
+      </div>
+      <div class="note">
+        Tipp: Falls das Board nicht erkannt wird, halte beim Anstecken die <code>BOOT</code>-Taste gedrueckt.
+      </div>
+    </section>
+
+    <section class="box">
+      <h2>Ersteinrichtung nach dem Flashen</h2>
+      <ol>
+        <li>Der Observer startet automatisch den Setup-Access-Point <code>CarinthiaMesh-Setup</code>.</li>
+        <li>Verbinde dich mit diesem WLAN und oeffne <code>http://192.168.4.1</code> im Browser.</li>
+        <li>Hinterlege unter <strong>Konfiguration</strong> deine WLAN-, MQTT- und Repeater-Daten.</li>
+        <li>Speichere die Konfiguration und starte das Geraet neu.</li>
+      </ol>
+    </section>
+
+    <section class="box">
+      <h2>Hardware-Pinout (Wio-SX1262 B2B)</h2>
+      <ul>
+        <li>SCK: <code>GPIO7</code> | MISO: <code>GPIO8</code> | MOSI: <code>GPIO9</code> | CS: <code>GPIO41</code></li>
+        <li>RST: <code>GPIO42</code> | BUSY: <code>GPIO40</code> | DIO1: <code>GPIO39</code> | RF_SW: <code>GPIO38</code></li>
+        <li>Frequenz: <code>869.618 MHz</code> (EU868 MeshCore)</li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>
