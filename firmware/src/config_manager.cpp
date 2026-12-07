@@ -5,26 +5,78 @@
 #include <LittleFS.h>
 #include <esp_system.h>
 
+String ConfigManager::defaultNodeName() {
+    const uint64_t mac = ESP.getEfuseMac();
+    const uint8_t b4 = static_cast<uint8_t>((mac >> 32) & 0xFF);
+    const uint8_t b5 = static_cast<uint8_t>((mac >> 40) & 0xFF);
+    char buf[24];
+    snprintf(buf, sizeof(buf), "CM-Observer-%02X%02X", b4, b5);
+    return String(buf);
+}
+
+void ConfigManager::applyFactoryDefaults() {
+    _config = ObserverConfig{};
+    _config.nodeName = defaultNodeName();
+    _config.iata = "KLU";
+    _config.ownerPublicKey = "";
+    _config.corescopeUrl = "https://map.carinthiamesh.com";
+
+    MqttBrokerConfig cm;
+    cm.enabled = true;
+    cm.name = "CarinthiaMesh";
+    cm.host = "mqtt.carinthiamesh.com";
+    cm.port = 443;
+    cm.transport = "wss";
+    cm.wsPath = "/";
+    cm.keepalive = 60;
+    cm.skipCertVerify = false;  // Zertifikatspruefung aktiviert
+    cm.user = "klu-user";
+    cm.pass = "816c]EF0\"ly?";
+    cm.pubPackets = true;
+    cm.pubStatus = true;
+    cm.pubHealth = true;
+
+    _config.mqttBrokers.clear();
+    _config.mqttBrokers.push_back(std::move(cm));
+}
+
 bool ConfigManager::begin() {
     if (!LittleFS.begin(true)) {
         Serial.println("[CONFIG] FEHLER: LittleFS konnte nicht gemountet werden.");
         _fsMounted = false;
+        applyFactoryDefaults();
         return false;
     }
     _fsMounted = true;
     Serial.println("[CONFIG] LittleFS gemountet.");
 
+    bool needsSave = false;
     if (LittleFS.exists(CONFIG_PATH)) {
-        load();
+        if (!load()) {
+            Serial.println("[CONFIG] /config.json ungueltig - verwende Factory-Defaults.");
+            applyFactoryDefaults();
+            needsSave = true;
+        }
     } else {
-        Serial.println("[CONFIG] Keine /config.json gefunden. Verwende Standardwerte.");
+        Serial.println("[CONFIG] Keine /config.json gefunden - initialisiere CarinthiaMesh-Defaults.");
+        applyFactoryDefaults();
+        needsSave = true;
+    }
+
+    if (_config.nodeName.isEmpty()) {
+        _config.nodeName = defaultNodeName();
+        needsSave = true;
     }
 
     if (!hasValidKeypair()) {
         Serial.println("[CONFIG] Kein gueltiges Ed25519-Keypair gefunden - generiere neues Keypair...");
         if (generateKeypair()) {
-            save();
+            needsSave = true;
         }
+    }
+
+    if (needsSave) {
+        save();
     }
 
     return true;
@@ -65,22 +117,34 @@ bool ConfigManager::save() const {
         return false;
     }
 
-    File file = LittleFS.open(CONFIG_PATH, "w");
-    if (!file) {
-        Serial.println("[CONFIG] FEHLER: Konnte /config.json nicht zum Schreiben oeffnen.");
-        return false;
-    }
-
     String serialized = toJson(true);
-    size_t written = file.print(serialized);
-    file.close();
 
-    if (written == 0) {
-        Serial.println("[CONFIG] FEHLER: 0 Bytes in /config.json geschrieben.");
+    // Atomares Schreiben ueber temporaere Datei
+    File tmp = LittleFS.open(CONFIG_TMP_PATH, "w");
+    if (!tmp) {
+        Serial.println("[CONFIG] FEHLER: Konnte /config.json.tmp nicht oeffnen.");
         return false;
     }
 
-    Serial.printf("[CONFIG] Konfiguration gespeichert (%u Bytes).\n", static_cast<unsigned>(written));
+    size_t written = tmp.print(serialized);
+    tmp.flush();
+    tmp.close();
+
+    if (written != serialized.length()) {
+        Serial.println("[CONFIG] FEHLER: Unvollstaendiger Schreibvorgang in /config.json.tmp.");
+        LittleFS.remove(CONFIG_TMP_PATH);
+        return false;
+    }
+
+    if (LittleFS.exists(CONFIG_PATH)) {
+        LittleFS.remove(CONFIG_PATH);
+    }
+    if (!LittleFS.rename(CONFIG_TMP_PATH, CONFIG_PATH)) {
+        Serial.println("[CONFIG] FEHLER: Konnte /config.json.tmp nicht nach /config.json umbenennen.");
+        return false;
+    }
+
+    Serial.printf("[CONFIG] Konfiguration atomar gespeichert (%u Bytes).\n", static_cast<unsigned>(written));
     return true;
 }
 
@@ -218,6 +282,7 @@ String ConfigManager::toJson(bool includePrivateKey) const {
 
     doc["node_name"] = _config.nodeName;
     doc["iata"] = _config.iata;
+    doc["owner_public_key"] = _config.ownerPublicKey;
     doc["public_key"] = _config.publicKey;
     doc["corescope_url"] = _config.corescopeUrl;
     doc["display_autorotate"] = _config.displayAutorotate;
@@ -279,25 +344,25 @@ String ConfigManager::toJson(bool includePrivateKey) const {
 bool ConfigManager::fromJson(const String& jsonStr) {
     JsonDocument doc;
     DeserializationError err = deserializeJson(doc, jsonStr);
-    if (err) {
-        Serial.printf("[CONFIG] JSON-Parse-Fehler: %s\n", err.c_str());
+    if (err || !doc.is<JsonObject>()) {
+        Serial.printf("[CONFIG] JSON-Parse-Fehler: %s\n", err ? err.c_str() : "Kein JSON-Objekt");
         return false;
     }
 
     ObserverConfig parsed;
 
-    parsed.nodeName = doc["node_name"] | "cm-observer-01";
-    parsed.nodeName.trim();
-    if (parsed.nodeName.isEmpty()) {
-        parsed.nodeName = "cm-observer-01";
-    }
+    String rawName = !doc["node_name"].isNull() ? String(doc["node_name"] | "") : String(doc["observer_name"] | "");
+    rawName.trim();
+    parsed.nodeName = rawName.isEmpty() ? defaultNodeName() : rawName;
 
-    parsed.iata = doc["iata"] | "KLU";
-    parsed.iata.trim();
-    parsed.iata.toUpperCase();
-    if (parsed.iata.isEmpty()) {
-        parsed.iata = "KLU";
-    }
+    String rawIata = !doc["iata"].isNull() ? String(doc["iata"] | "KLU") : String(doc["iata_code"] | "KLU");
+    rawIata.trim();
+    rawIata.toUpperCase();
+    parsed.iata = rawIata.isEmpty() ? String("KLU") : rawIata;
+
+    parsed.ownerPublicKey = doc["owner_public_key"] | "";
+    parsed.ownerPublicKey.trim();
+    parsed.ownerPublicKey.toUpperCase();
 
     parsed.corescopeUrl = doc["corescope_url"] | "https://map.carinthiamesh.com";
     parsed.corescopeUrl.trim();
@@ -346,6 +411,9 @@ bool ConfigManager::fromJson(const String& jsonStr) {
     if (!wifi.isNull()) {
         parsed.wifiSsid = wifi["ssid"] | "";
         parsed.wifiPass = wifi["password"] | "";
+    } else {
+        parsed.wifiSsid = doc["wifi_ssid"] | "";
+        parsed.wifiPass = doc["wifi_pass"] | "";
     }
 
     // Topic-Templates (Top-Level oder Fallback aus altem mqtt-Objekt)
@@ -388,11 +456,18 @@ bool ConfigManager::fromJson(const String& jsonStr) {
             b.host = bo["host"] | "";
             b.host.trim();
             b.port = bo["port"] | 1883;
-            b.transport = normalizeTransport(bo["transport"] | "tcp");
+            String rawProto = !bo["transport"].isNull() ? String(bo["transport"] | "tcp") : String(bo["protocol"] | "tcp");
+            b.transport = normalizeTransport(rawProto);
             b.wsPath = normalizeWsPath(bo["ws_path"] | "/");
             b.keepalive = bo["keepalive"] | 60;
             if (b.keepalive < 5) b.keepalive = 60;
-            b.skipCertVerify = bo["skip_cert_verify"] | true;
+            if (!bo["skip_cert_verify"].isNull()) {
+                b.skipCertVerify = bo["skip_cert_verify"] | false;
+            } else if (!bo["verify_cert"].isNull()) {
+                b.skipCertVerify = !(bo["verify_cert"] | true);
+            } else {
+                b.skipCertVerify = false;
+            }
             b.user = bo["user"] | "";
             b.pass = bo["pass"] | (bo["password"] | "");
             b.pubPackets = bo["pub_packets"] | true;
@@ -410,14 +485,14 @@ bool ConfigManager::fromJson(const String& jsonStr) {
         if (!legacyHost.isEmpty()) {
             MqttBrokerConfig migrated;
             migrated.enabled = true;
-            migrated.name = "CoreScope";
+            migrated.name = "CarinthiaMesh";
             migrated.host = legacyHost;
             migrated.port = !legacyMqtt.isNull() ? (legacyMqtt["port"] | 1883) : (doc["mqtt_port"] | 1883);
             migrated.transport = normalizeTransport(!legacyMqtt.isNull() ? (legacyMqtt["transport"] | "tcp") : (doc["mqtt_transport"] | "tcp"));
             migrated.wsPath = normalizeWsPath(!legacyMqtt.isNull() ? (legacyMqtt["ws_path"] | "/") : (doc["mqtt_ws_path"] | "/"));
             migrated.keepalive = !legacyMqtt.isNull() ? (legacyMqtt["keepalive"] | 60) : (doc["mqtt_keepalive"] | 60);
             if (migrated.keepalive < 5) migrated.keepalive = 60;
-            migrated.skipCertVerify = !legacyMqtt.isNull() ? (legacyMqtt["skip_cert_verify"] | true) : true;
+            migrated.skipCertVerify = !legacyMqtt.isNull() ? (legacyMqtt["skip_cert_verify"] | false) : false;
             migrated.user = !legacyMqtt.isNull() ? (legacyMqtt["user"] | "") : (doc["mqtt_user"] | "");
             migrated.pass = !legacyMqtt.isNull() ? (legacyMqtt["password"] | "") : (doc["mqtt_pass"] | "");
             migrated.pubPackets = true;
@@ -465,5 +540,171 @@ bool ConfigManager::fromJson(const String& jsonStr) {
     }
 
     _config = std::move(parsed);
+    return true;
+}
+
+bool ConfigManager::mergeFromJson(const String& jsonStr, String& outError) {
+    JsonDocument doc;
+    DeserializationError err = deserializeJson(doc, jsonStr);
+    if (err) {
+        outError = String("JSON parse error: ") + err.c_str();
+        return false;
+    }
+    if (!doc.is<JsonObject>()) {
+        outError = "JSON root must be an object";
+        return false;
+    }
+
+    // Teil- oder Voll-Merge auf Kopie anwenden (erst bei Erfolg uebernehmen)
+    ObserverConfig merged = _config;
+
+    if (!doc["node_name"].isNull() || !doc["observer_name"].isNull()) {
+        String n = !doc["node_name"].isNull() ? String(doc["node_name"] | "") : String(doc["observer_name"] | "");
+        n.trim();
+        merged.nodeName = n.isEmpty() ? defaultNodeName() : n;
+    }
+
+    if (!doc["iata"].isNull() || !doc["iata_code"].isNull()) {
+        String i = !doc["iata"].isNull() ? String(doc["iata"] | "") : String(doc["iata_code"] | "");
+        i.trim();
+        i.toUpperCase();
+        if (!i.isEmpty()) merged.iata = i;
+    }
+
+    if (!doc["owner_public_key"].isNull()) {
+        merged.ownerPublicKey = doc["owner_public_key"] | "";
+        merged.ownerPublicKey.trim();
+        merged.ownerPublicKey.toUpperCase();
+    }
+
+    if (!doc["corescope_url"].isNull()) {
+        String u = doc["corescope_url"] | "";
+        u.trim();
+        while (u.endsWith("/")) u.remove(u.length() - 1);
+        if (!u.isEmpty()) merged.corescopeUrl = u;
+    }
+
+    if (!doc["private_key"].isNull()) {
+        String pk = doc["private_key"] | "";
+        pk.trim();
+        pk.toUpperCase();
+        if (isValidHex(pk, 64)) merged.privateKey = pk;
+    }
+
+    if (!doc["public_key"].isNull()) {
+        String pub = doc["public_key"] | "";
+        pub.trim();
+        pub.toUpperCase();
+        if (isValidHex(pub, 64)) merged.publicKey = pub;
+    }
+
+    JsonObjectConst wifi = doc["wifi"];
+    if (!wifi.isNull()) {
+        if (!wifi["ssid"].isNull()) merged.wifiSsid = wifi["ssid"] | "";
+        if (!wifi["password"].isNull()) merged.wifiPass = wifi["password"] | "";
+    }
+    if (!doc["wifi_ssid"].isNull()) merged.wifiSsid = doc["wifi_ssid"] | "";
+    if (!doc["wifi_pass"].isNull()) merged.wifiPass = doc["wifi_pass"] | "";
+
+    if (!doc["display_autorotate"].isNull()) merged.displayAutorotate = doc["display_autorotate"] | false;
+    if (!doc["display_idle_timeout_s"].isNull()) merged.displayIdleTimeoutS = doc["display_idle_timeout_s"] | 60;
+    if (!doc["display_screensaver"].isNull()) merged.displayScreensaver = normalizeScreensaver(doc["display_screensaver"] | "dotwave");
+    if (!doc["display_brightness"].isNull()) {
+        int b = doc["display_brightness"] | 200;
+        if (b < 1) b = 1;
+        if (b > 255) b = 255;
+        merged.displayBrightness = static_cast<uint8_t>(b);
+    }
+    if (!doc["display_flip"].isNull()) merged.displayFlip = doc["display_flip"] | false;
+    if (!doc["led_enabled"].isNull()) merged.ledEnabled = doc["led_enabled"] | true;
+
+    if (!doc["status_topic"].isNull()) {
+        String t = doc["status_topic"] | "";
+        t.trim();
+        if (!t.isEmpty()) merged.statusTopic = t;
+    }
+    if (!doc["packets_topic"].isNull()) {
+        String t = doc["packets_topic"] | "";
+        t.trim();
+        if (!t.isEmpty()) merged.packetsTopic = t;
+    }
+    if (!doc["health_topic"].isNull()) {
+        String t = doc["health_topic"] | "";
+        t.trim();
+        while (t.endsWith("/") && t.length() > 1) t.remove(t.length() - 1);
+        if (!t.isEmpty()) merged.healthTopic = t;
+    }
+
+    if (!doc["mqtt_brokers"].isNull()) {
+        JsonArrayConst brokersArr = doc["mqtt_brokers"];
+        if (!brokersArr.isNull()) {
+            merged.mqttBrokers.clear();
+            for (JsonObjectConst bo : brokersArr) {
+                if (merged.mqttBrokers.size() >= MAX_MQTT_BROKERS) break;
+                MqttBrokerConfig b;
+                b.enabled = bo["enabled"] | true;
+                b.name = bo["name"] | "";
+                b.name.trim();
+                if (b.name.isEmpty()) b.name = "Broker-" + String(merged.mqttBrokers.size() + 1);
+                b.host = bo["host"] | "";
+                b.host.trim();
+                b.port = bo["port"] | 1883;
+                String rawProto = !bo["transport"].isNull() ? String(bo["transport"] | "tcp") : String(bo["protocol"] | "tcp");
+                b.transport = normalizeTransport(rawProto);
+                b.wsPath = normalizeWsPath(bo["ws_path"] | "/");
+                b.keepalive = bo["keepalive"] | 60;
+                if (b.keepalive < 5) b.keepalive = 60;
+                if (!bo["skip_cert_verify"].isNull()) {
+                    b.skipCertVerify = bo["skip_cert_verify"] | false;
+                } else if (!bo["verify_cert"].isNull()) {
+                    b.skipCertVerify = !(bo["verify_cert"] | true);
+                } else {
+                    b.skipCertVerify = false;
+                }
+                b.user = bo["user"] | "";
+                b.pass = bo["pass"] | (bo["password"] | "");
+                b.pubPackets = bo["pub_packets"] | true;
+                b.pubStatus = bo["pub_status"] | true;
+                b.pubHealth = bo["pub_health"] | true;
+                if (!b.host.isEmpty()) {
+                    merged.mqttBrokers.push_back(std::move(b));
+                }
+            }
+        }
+    }
+
+    if (!doc["repeaters"].isNull()) {
+        JsonArrayConst repeaters = doc["repeaters"];
+        if (!repeaters.isNull()) {
+            merged.repeaters.clear();
+            for (JsonObjectConst r : repeaters) {
+                RepeaterConfig rep;
+                rep.name = r["name"] | "";
+                rep.name.trim();
+                if (rep.name.isEmpty()) continue;
+                rep.pubkey = r["pubkey"] | "";
+                rep.pubkey.trim();
+                rep.adminPass = r["admin_pass"] | "";
+                rep.enabled = r["enabled"] | true;
+                JsonArrayConst pathArr = r["path"];
+                if (!pathArr.isNull()) {
+                    for (JsonVariantConst hop : pathArr) {
+                        String h = hop.as<String>();
+                        h.trim();
+                        h.toUpperCase();
+                        if (h.isEmpty()) continue;
+                        if (!isValidHop2Byte(h)) {
+                            outError = "Invalid 2-byte hop: " + h;
+                            return false;
+                        }
+                        rep.path.push_back(h);
+                    }
+                }
+                merged.repeaters.push_back(std::move(rep));
+            }
+        }
+    }
+
+    _config = std::move(merged);
     return true;
 }

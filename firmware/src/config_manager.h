@@ -13,13 +13,13 @@ struct RepeaterConfig {
 
 struct MqttBrokerConfig {
     bool enabled = true;
-    String name = "CoreScope";
+    String name = "CarinthiaMesh";
     String host;
-    uint16_t port = 1883;
-    String transport = "tcp";  // tcp, tls, ws, wss
+    uint16_t port = 443;
+    String transport = "wss";  // tcp, tls, ws, wss
     String wsPath = "/";
     uint16_t keepalive = 60;
-    bool skipCertVerify = true;
+    bool skipCertVerify = false;
     String user;
     String pass;
     bool pubPackets = true;
@@ -28,8 +28,9 @@ struct MqttBrokerConfig {
 };
 
 struct ObserverConfig {
-    String nodeName = "cm-observer-01";
+    String nodeName;
     String iata = "KLU";
+    String ownerPublicKey;
     String publicKey;   // 64 Hex-Zeichen (32 Bytes Ed25519 Public Key)
     String privateKey;  // 64 Hex-Zeichen (32 Bytes Ed25519 Private Key / Seed)
     String corescopeUrl = "https://map.carinthiamesh.com";
@@ -56,11 +57,15 @@ struct ObserverConfig {
 class ConfigManager {
 public:
     static constexpr const char* CONFIG_PATH = "/config.json";
+    static constexpr const char* CONFIG_TMP_PATH = "/config.json.tmp";
     static constexpr size_t MAX_MQTT_BROKERS = 4;
 
     bool begin();
     bool load();
     bool save() const;
+
+    void applyFactoryDefaults();
+    static String defaultNodeName();
 
     bool generateKeypair();
     bool hasValidKeypair() const;
@@ -78,6 +83,7 @@ public:
 
     String toJson(bool includePrivateKey = false) const;
     bool fromJson(const String& jsonStr);
+    bool mergeFromJson(const String& jsonStr, String& outError);
 
     static bool isValidHex(const String& str, size_t expectedLen);
     static bool isValidHop2Byte(const String& hop);

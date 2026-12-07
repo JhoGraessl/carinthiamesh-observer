@@ -1,0 +1,190 @@
+param(
+    [string]$Version = ""
+)
+
+$ErrorActionPreference = "Stop"
+
+# Repo-Root ermitteln
+$RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $RepoRoot
+
+# Version bestimmen (Parameter -> Git-Tag -> Default v0.2.0)
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    try {
+        $gitTag = (& git describe --tags --exact-match 2>$null)
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($gitTag)) {
+            $Version = $gitTag.Trim()
+        }
+    } catch {}
+}
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $Version = "v0.2.0"
+}
+
+# PlatformIO CLI, Python und esptool.py finden
+$PioCmd = Get-Command pio -ErrorAction SilentlyContinue
+if ($PioCmd) {
+    $PioExe = $PioCmd.Source
+} else {
+    $PioExe = Join-Path $env:USERPROFILE ".platformio\penv\Scripts\pio.exe"
+}
+if (-not (Test-Path $PioExe)) {
+    throw "PlatformIO CLI (pio.exe) nicht gefunden. Bitte PlatformIO installieren."
+}
+
+$PioPython = Join-Path $env:USERPROFILE ".platformio\penv\Scripts\python.exe"
+if (-not (Test-Path $PioPython)) {
+    $pyCmd = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $pyCmd) { throw "Python nicht gefunden." }
+    $PioPython = $pyCmd.Source
+}
+
+$EsptoolPy = Join-Path $env:USERPROFILE ".platformio\packages\tool-esptoolpy\esptool.py"
+if (-not (Test-Path $EsptoolPy)) {
+    throw "PlatformIO esptool.py nicht gefunden unter: $EsptoolPy"
+}
+
+$DistDir = Join-Path $RepoRoot "dist"
+if (-not (Test-Path $DistDir)) {
+    New-Item -ItemType Directory -Path $DistDir | Out-Null
+}
+
+$Envs = @("heltec_v3", "xiao_esp32s3")
+
+# Lokale config.json waehrend Release-buildfs temporaer sichern, damit keine Secrets ins Image landen
+$LocalConfig = Join-Path $RepoRoot "firmware\data\config.json"
+$TempConfig = Join-Path $RepoRoot "firmware\.config.json.release-bak"
+$TempMergePy = Join-Path $RepoRoot "firmware\.merge_release.py"
+$MovedConfig = $false
+
+$PrevBuildFlags = $env:PLATFORMIO_BUILD_FLAGS
+
+try {
+    if (Test-Path $LocalConfig) {
+        Write-Host "[INFO] Lokale firmware/data/config.json wird waehrend des Release-Builds temporaer verschoben..." -ForegroundColor Yellow
+        Move-Item -Path $LocalConfig -Destination $TempConfig -Force
+        $MovedConfig = $true
+    }
+
+    $env:PLATFORMIO_BUILD_FLAGS = "-DFW_VERSION=\`"$Version\`""
+    Write-Host "==================================================" -ForegroundColor Cyan
+    Write-Host "  CarinthiaMesh Observer Release Build: $Version" -ForegroundColor Cyan
+    Write-Host "==================================================" -ForegroundColor Cyan
+
+    foreach ($TargetEnv in $Envs) {
+        Write-Host ""
+        Write-Host ">>> Baue Environment: $TargetEnv ($Version)" -ForegroundColor Green
+
+        & $PioExe run -d firmware -e $TargetEnv
+        if ($LASTEXITCODE -ne 0) { throw "Firmware-Build fehlgeschlagen fuer $TargetEnv" }
+
+        & $PioExe run -d firmware -e $TargetEnv -t buildfs
+        if ($LASTEXITCODE -ne 0) { throw "LittleFS-Build fehlgeschlagen fuer $TargetEnv" }
+
+        # Exakte Flash-Images & Offsets ueber idedata + partitions.bin ermitteln und mergen
+        $MergeScript = @'
+import json
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+pio_exe, esptool_py, pio_env, version, dist_dir = sys.argv[1:6]
+build_dir = Path("firmware/.pio/build") / pio_env
+
+# idedata abfragen fuer exakte bootloader/boot_app0 Pfade und Offsets
+raw = subprocess.check_output(
+    [pio_exe, "run", "-d", "firmware", "-e", pio_env, "-t", "idedata"],
+    text=True,
+    stderr=subprocess.STDOUT,
+)
+ide = None
+for line in raw.splitlines():
+    line = line.strip()
+    if line.startswith("{") and '"extra"' in line:
+        ide = json.loads(line)
+        break
+
+flash_images = {}
+if ide and "extra" in ide and "flash_images" in ide["extra"]:
+    for item in ide["extra"]["flash_images"]:
+        flash_images[int(item["offset"], 16)] = Path(item["path"])
+
+# Fallback auf Standard-Pfade falls nicht in idedata
+bootloader = flash_images.get(0x0, build_dir / "bootloader.bin")
+partitions = flash_images.get(0x8000, build_dir / "partitions.bin")
+boot_app0 = flash_images.get(
+    0xE000,
+    Path.home() / ".platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin",
+)
+firmware = build_dir / "firmware.bin"
+littlefs = build_dir / "littlefs.bin"
+
+for p in (bootloader, partitions, boot_app0, firmware, littlefs):
+    if not p.exists():
+        raise FileNotFoundError(f"Benoetigte Datei fehlt: {p}")
+
+# Exakte Offsets aus partitions.bin lesen
+part_bytes = partitions.read_bytes()
+otadata_off = 0xE000
+app0_off = 0x10000
+littlefs_off = None
+
+for i in range(0, len(part_bytes), 32):
+    entry = part_bytes[i:i + 32]
+    if len(entry) < 32:
+        break
+    magic, ptype, subtype, offset, size = struct.unpack("<HBBII", entry[:12])
+    if magic != 0x50AA:
+        break
+    if ptype == 0x01 and subtype == 0x00:
+        otadata_off = offset
+    elif ptype == 0x00 and subtype in (0x00, 0x10) and app0_off == 0x10000:
+        app0_off = offset
+    elif ptype == 0x01 and subtype == 0x82:
+        littlefs_off = offset
+
+if littlefs_off is None:
+    raise RuntimeError("SPIFFS/LittleFS-Partition in partitions.bin nicht gefunden")
+
+out_bin = Path(dist_dir) / f"carinthiamesh-observer-{pio_env}-{version}.bin"
+cmd = [
+    sys.executable,
+    esptool_py,
+    "--chip", "esp32s3",
+    "merge_bin",
+    "-o", str(out_bin),
+    "--flash_mode", "dio",
+    "--flash_freq", "80m",
+    "--flash_size", "8MB",
+    "0x0", str(bootloader),
+    "0x8000", str(partitions),
+    hex(otadata_off), str(boot_app0),
+    hex(app0_off), str(firmware),
+    hex(littlefs_off), str(littlefs),
+]
+print("[MERGE]", " ".join(cmd))
+subprocess.run(cmd, check=True)
+size_mb = out_bin.stat().st_size / (1024 * 1024)
+print(f"[OK] {out_bin} ({out_bin.stat().st_size} Bytes / {size_mb:.2f} MB)")
+'@
+
+        [System.IO.File]::WriteAllText($TempMergePy, $MergeScript, [System.Text.UTF8Encoding]::new($false))
+        & $PioPython $TempMergePy $PioExe $EsptoolPy $TargetEnv $Version $DistDir
+        if ($LASTEXITCODE -ne 0) { throw "merge_bin fehlgeschlagen fuer $TargetEnv" }
+    }
+
+    Write-Host ""
+    Write-Host "Fertige Release-Binaries in dist/:" -ForegroundColor Green
+    Get-ChildItem -Path $DistDir -Filter "carinthiamesh-observer-*-$Version.bin" | Format-Table Name, Length, LastWriteTime -AutoSize
+}
+finally {
+    $env:PLATFORMIO_BUILD_FLAGS = $PrevBuildFlags
+    if (Test-Path $TempMergePy) {
+        Remove-Item -Path $TempMergePy -Force -ErrorAction SilentlyContinue
+    }
+    if ($MovedConfig -and (Test-Path $TempConfig)) {
+        Move-Item -Path $TempConfig -Destination $LocalConfig -Force
+        Write-Host "[INFO] Lokale firmware/data/config.json wurde wiederhergestellt." -ForegroundColor Yellow
+    }
+}

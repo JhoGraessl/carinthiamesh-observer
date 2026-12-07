@@ -37,11 +37,13 @@ private:
     void handleGetStatus(AsyncWebServerRequest* request);
     void handleGetLogs(AsyncWebServerRequest* request);
     void handleGetConfig(AsyncWebServerRequest* request);
+    void handleExportConfig(AsyncWebServerRequest* request);
     void handlePostConfigBody(AsyncWebServerRequest* request,
                               uint8_t* data,
                               size_t len,
                               size_t index,
-                              size_t total);
+                              size_t total,
+                              bool rebootAfterSave);
     void handlePostKeygen(AsyncWebServerRequest* request);
     void handlePostHealthTrigger(AsyncWebServerRequest* request);
     void handlePostHealthTriggerAll(AsyncWebServerRequest* request);

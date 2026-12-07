@@ -583,6 +583,11 @@
               <input type="text" id="cfg-iata" placeholder="KLU" maxlength="8" required>
             </div>
             <div class="full-span">
+              <label for="cfg-owner-pubkey">Owner Public Key</label>
+              <input type="text" id="cfg-owner-pubkey" class="mono" placeholder="Bitte Owner Public Key eintragen" maxlength="64">
+              <div class="hint">Bitte Owner Public Key eintragen (64-stelliger MeshCore Hex-Key des Betreibers).</div>
+            </div>
+            <div class="full-span">
               <label for="cfg-corescope-url">CoreScope URL (fuer Repeater-Picker im Browser)</label>
               <input type="text" id="cfg-corescope-url" placeholder="https://map.carinthiamesh.com" value="https://map.carinthiamesh.com">
             </div>
@@ -714,6 +719,18 @@
           <div id="repeaters-container"></div>
           <div class="actions">
             <button type="button" class="btn btn-secondary" onclick="addRepeaterRow()">+ Repeater manuell hinzufuegen</button>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2>Backup &amp; Wiederherstellung</h2>
+          <div class="hint" style="margin-top:0; margin-bottom:12px;">
+            Exportiert die komplette <span class="mono">config.json</span> (inkl. Ed25519-Keypair, MQTT-Broker und Repeater-Liste). Beim Import wird die Datei validiert, gespeichert und der Observer automatisch neu gestartet.
+          </div>
+          <div class="actions" style="margin-top:0;">
+            <button type="button" class="btn btn-secondary" onclick="exportConfig()">Config exportieren (.json)</button>
+            <button type="button" class="btn btn-secondary" onclick="document.getElementById('cfg-import-file').click()">Config importieren (.json)</button>
+            <input type="file" id="cfg-import-file" accept=".json,application/json" style="display:none;" onchange="importConfigFile(event)">
           </div>
         </section>
 
@@ -1329,8 +1346,9 @@
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const cfg = await res.json();
 
-        document.getElementById('cfg-node-name').value = cfg.node_name || 'cm-observer-01';
+        document.getElementById('cfg-node-name').value = cfg.node_name || 'CM-Observer';
         document.getElementById('cfg-iata').value = cfg.iata || 'KLU';
+        document.getElementById('cfg-owner-pubkey').value = cfg.owner_public_key || '';
         document.getElementById('cfg-corescope-url').value = cfg.corescope_url || 'https://map.carinthiamesh.com';
         document.getElementById('cfg-public-key').value = cfg.public_key || '';
 
@@ -1461,6 +1479,7 @@
       const payload = {
         node_name: document.getElementById('cfg-node-name').value.trim(),
         iata: document.getElementById('cfg-iata').value.trim().toUpperCase(),
+        owner_public_key: document.getElementById('cfg-owner-pubkey').value.trim().toUpperCase(),
         corescope_url: document.getElementById('cfg-corescope-url').value.trim() || 'https://map.carinthiamesh.com',
         display_autorotate: document.getElementById('cfg-disp-autorot').checked,
         display_idle_timeout_s: Math.max(0, parseInt(document.getElementById('cfg-disp-idle').value, 10) || 0),
@@ -1819,6 +1838,36 @@
         g.set(nx);
         oledPrev.lifeGen++;
         if (oledPrev.lifeGen >= 250 || alive < 6) seedOledLife();
+      }
+    }
+
+    function exportConfig() {
+      window.location.href = '/api/config/export';
+    }
+
+    async function importConfigFile(event) {
+      const input = event.target;
+      const file = input.files && input.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        JSON.parse(text);  // Clientseitiger Syntax-Check vor dem Upload
+        if (!confirm('Konfiguration aus "' + file.name + '" wirklich importieren und Observer neu starten?')) {
+          input.value = '';
+          return;
+        }
+        const res = await fetch('/api/config/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: text
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || ('HTTP ' + res.status));
+        showBanner(data.message || 'Konfiguration importiert. Geraet startet neu...', 'ok');
+      } catch (err) {
+        showBanner('Import fehlgeschlagen: ' + err.message, 'error');
+      } finally {
+        input.value = '';
       }
     }
 

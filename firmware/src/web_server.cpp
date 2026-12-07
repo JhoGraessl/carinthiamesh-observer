@@ -28,6 +28,24 @@ void ObserverWebServer::begin(const SystemStatusProvider& statusProvider) {
         handleGetLogs(request);
     });
 
+    _server.on("/api/config/export", HTTP_GET, [this](AsyncWebServerRequest* request) {
+        handleExportConfig(request);
+    });
+
+    _server.on(
+        "/api/config/import",
+        HTTP_POST,
+        [](AsyncWebServerRequest* request) {
+            if (request->contentLength() == 0) {
+                request->send(400, "application/json", "{\"status\":\"error\",\"message\":\"Leerer Import-Body\"}");
+            }
+        },
+        nullptr,
+        [this](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
+            handlePostConfigBody(request, data, len, index, total, true);
+        }
+    );
+
     _server.on("/api/config", HTTP_GET, [this](AsyncWebServerRequest* request) {
         handleGetConfig(request);
     });
@@ -43,7 +61,7 @@ void ObserverWebServer::begin(const SystemStatusProvider& statusProvider) {
         },
         nullptr,
         [this](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
-            handlePostConfigBody(request, data, len, index, total);
+            handlePostConfigBody(request, data, len, index, total, false);
         }
     );
 
@@ -238,11 +256,19 @@ void ObserverWebServer::handleGetConfig(AsyncWebServerRequest* request) {
     request->send(200, "application/json", _configManager.toJson(false));
 }
 
+void ObserverWebServer::handleExportConfig(AsyncWebServerRequest* request) {
+    AsyncWebServerResponse* response =
+        request->beginResponse(200, "application/json", _configManager.toJson(true));
+    response->addHeader("Content-Disposition", "attachment; filename=\"observer-config.json\"");
+    request->send(response);
+}
+
 void ObserverWebServer::handlePostConfigBody(AsyncWebServerRequest* request,
                                              uint8_t* data,
                                              size_t len,
                                              size_t index,
-                                             size_t total) {
+                                             size_t total,
+                                             bool rebootAfterSave) {
     if (total == 0 || total > MAX_CONFIG_BODY_BYTES) {
         if (index == 0) {
             request->send(413, "application/json", "{\"status\":\"error\",\"message\":\"Payload zu gross oder leer\"}");
@@ -284,7 +310,14 @@ void ObserverWebServer::handlePostConfigBody(AsyncWebServerRequest* request,
             _statusProvider.onConfigSaved();
         }
 
-        request->send(200, "application/json", "{\"status\":\"ok\",\"message\":\"Konfiguration gespeichert\"}");
+        if (rebootAfterSave) {
+            request->send(200, "application/json", "{\"status\":\"ok\",\"message\":\"Konfiguration importiert. Geraet startet neu...\"}");
+            if (_statusProvider.requestReboot) {
+                _statusProvider.requestReboot();
+            }
+        } else {
+            request->send(200, "application/json", "{\"status\":\"ok\",\"message\":\"Konfiguration gespeichert\"}");
+        }
     }
 }
 

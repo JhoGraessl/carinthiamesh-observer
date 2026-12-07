@@ -12,8 +12,9 @@ firmware/data/config.json
 .env
 .env.*
 
-# Generierte WebFlasher-Binaries
+# Generierte WebFlasher- & Release-Binaries
 webflasher/firmware/*.bin
+dist/
 
 # OS / Editor
 .DS_Store

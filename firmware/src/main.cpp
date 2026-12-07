@@ -2,6 +2,7 @@
 #include <WiFi.h>
 #include <atomic>
 #include <cstring>
+#include <esp_crt_bundle.h>
 #include <esp_idf_version.h>
 #include <esp_log.h>
 #include <mqtt_client.h>
@@ -45,6 +46,9 @@ size_t mqttSlotCount = 0;
 bool isApMode = false;
 bool rebootScheduled = false;
 unsigned long rebootRequestedAtMs = 0;
+
+constexpr size_t MAX_SERIAL_LINE_BYTES = 16384;
+String serialLineBuf;
 
 bool isNtpSynced() {
     return time(nullptr) > 1700000000L;
@@ -219,7 +223,7 @@ void startMqttClients() {
         if (isTls) {
             mqtt_cfg.broker.verification.certificate = nullptr;
             mqtt_cfg.broker.verification.use_global_ca_store = false;
-            mqtt_cfg.broker.verification.crt_bundle_attach = nullptr;
+            mqtt_cfg.broker.verification.crt_bundle_attach = slot.cfg.skipCertVerify ? nullptr : esp_crt_bundle_attach;
             mqtt_cfg.broker.verification.skip_cert_common_name_check = slot.cfg.skipCertVerify;
         }
 #else
@@ -239,7 +243,7 @@ void startMqttClients() {
         if (isTls) {
             mqtt_cfg.cert_pem = nullptr;
             mqtt_cfg.use_global_ca_store = false;
-            mqtt_cfg.crt_bundle_attach = nullptr;
+            mqtt_cfg.crt_bundle_attach = slot.cfg.skipCertVerify ? nullptr : arduino_esp_crt_bundle_attach;
             mqtt_cfg.skip_cert_common_name_check = slot.cfg.skipCertVerify;
         }
 #endif
@@ -334,6 +338,70 @@ bool dispatchMqttPublish(MqttMsgKind kind, const String& topic, const String& pa
     }
     return false;
 }
+
+void handleSerialCommandLine(const String& rawLine) {
+    String line = rawLine;
+    line.trim();
+    if (line.isEmpty()) {
+        return;
+    }
+
+    if (line == "CM_CFG_GET") {
+        Serial.println("CM_CFG_BEGIN");
+        Serial.println(configManager.toJson(true));
+        Serial.println("CM_CFG_END");
+        return;
+    }
+
+    if (line == "CM_REBOOT") {
+        Serial.println("CM_REBOOT_OK");
+        Serial.flush();
+        stopAllMqttClients();
+        delay(100);
+        ESP.restart();
+        return;
+    }
+
+    if (line.startsWith("CM_CFG_SET ")) {
+        String jsonPart = line.substring(11);
+        jsonPart.trim();
+        if (jsonPart.isEmpty()) {
+            Serial.println("CM_CFG_ERR empty payload");
+            return;
+        }
+
+        String errMsg;
+        if (!configManager.mergeFromJson(jsonPart, errMsg)) {
+            Serial.printf("CM_CFG_ERR %s\n", errMsg.c_str());
+            return;
+        }
+
+        if (!configManager.save()) {
+            Serial.println("CM_CFG_ERR failed to save config.json");
+            return;
+        }
+
+        displayManager.applyConfig(configManager.getConfig());
+        Serial.println("CM_CFG_OK");
+        return;
+    }
+}
+
+void processSerialCommands() {
+    while (Serial.available() > 0) {
+        char c = static_cast<char>(Serial.read());
+        if (c == '\r') {
+            continue;
+        }
+        if (c == '\n') {
+            String cmd = serialLineBuf;
+            serialLineBuf = "";
+            handleSerialCommandLine(cmd);
+        } else if (serialLineBuf.length() < MAX_SERIAL_LINE_BYTES) {
+            serialLineBuf += c;
+        }
+    }
+}
 }  // namespace
 
 void setup() {
@@ -405,6 +473,8 @@ void setup() {
 }
 
 void loop() {
+    processSerialCommands();
+
     if (rebootScheduled && (millis() - rebootRequestedAtMs) >= REBOOT_DELAY_MS) {
         Serial.println("[SYS] Neustart wird ausgefuehrt...");
         stopAllMqttClients();
