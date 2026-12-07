@@ -2,6 +2,7 @@
 #include <WiFi.h>
 #include <atomic>
 #include <cstring>
+#include <esp_idf_version.h>
 #include <esp_log.h>
 #include <mqtt_client.h>
 #include <time.h>
@@ -202,6 +203,26 @@ void startMqttClients() {
         esp_mqtt_client_config_t mqtt_cfg = {};
         memset(&mqtt_cfg, 0, sizeof(mqtt_cfg));
 
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+        mqtt_cfg.broker.address.hostname = slot.cfg.host.c_str();
+        mqtt_cfg.broker.address.port = slot.cfg.port;
+        mqtt_cfg.broker.address.transport = resolveTransportEnum(slot.cfg.transport);
+        if (isWs) {
+            mqtt_cfg.broker.address.path = wsPath.c_str();
+        }
+        mqtt_cfg.session.keepalive = slot.cfg.keepalive;
+        mqtt_cfg.credentials.client_id = clientId.isEmpty() ? nullptr : clientId.c_str();
+        mqtt_cfg.credentials.username = slot.cfg.user.isEmpty() ? nullptr : slot.cfg.user.c_str();
+        mqtt_cfg.credentials.authentication.password = slot.cfg.pass.isEmpty() ? nullptr : slot.cfg.pass.c_str();
+        mqtt_cfg.network.disable_auto_reconnect = false;
+        mqtt_cfg.network.reconnect_timeout_ms = MQTT_RECONNECT_BACKOFF_MS;
+        if (isTls) {
+            mqtt_cfg.broker.verification.certificate = nullptr;
+            mqtt_cfg.broker.verification.use_global_ca_store = false;
+            mqtt_cfg.broker.verification.crt_bundle_attach = nullptr;
+            mqtt_cfg.broker.verification.skip_cert_common_name_check = slot.cfg.skipCertVerify;
+        }
+#else
         mqtt_cfg.host = slot.cfg.host.c_str();
         mqtt_cfg.port = slot.cfg.port;
         mqtt_cfg.transport = resolveTransportEnum(slot.cfg.transport);
@@ -221,6 +242,7 @@ void startMqttClients() {
             mqtt_cfg.crt_bundle_attach = nullptr;
             mqtt_cfg.skip_cert_common_name_check = slot.cfg.skipCertVerify;
         }
+#endif
 
         Serial.printf("[MQTT][%u:%s] Starte -> %s://%s:%u%s (pkt=%d st=%d hlth=%d)\n",
                       static_cast<unsigned>(i),

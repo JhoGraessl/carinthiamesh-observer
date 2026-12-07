@@ -50,8 +50,11 @@ jobs:
 
       - name: Build Firmware & LittleFS (${{ matrix.env }})
         working-directory: firmware
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          pio run -e ${{ matrix.env }}
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          PLATFORMIO_BUILD_FLAGS="-DFW_VERSION=\\\"${TAG}\\\"" pio run -e ${{ matrix.env }}
           pio run -e ${{ matrix.env }} -t buildfs
 
       - name: Create Merged Flash Binary
