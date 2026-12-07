@@ -5,6 +5,7 @@
 #include <map>
 #include <vector>
 
+#include "board_config.h"
 #include "config_manager.h"
 #include "meshcore_proto.h"
 
@@ -64,14 +65,6 @@
 #define CLIENT_VERSION "carinthiamesh-observer/0.1.0"
 #endif
 
-#ifndef HARDWARE_MODEL
-#define HARDWARE_MODEL "XIAO-ESP32S3-SX1262"
-#endif
-
-#ifndef LORA_TCXO_VOLTAGE
-#define LORA_TCXO_VOLTAGE 1.8f
-#endif
-
 #ifndef MOCK_LORA
 #include <RadioLib.h>
 #include <SPI.h>
@@ -112,7 +105,13 @@ enum class HealthTriggerResult {
     NO_TARGETS
 };
 
-using MqttPublishFn = std::function<bool(const String& topic, const String& payload, bool retain)>;
+enum class MqttMsgKind {
+    PACKET,
+    STATUS,
+    HEALTH
+};
+
+using MqttPublishFn = std::function<bool(MqttMsgKind kind, const String& topic, const String& payload, bool retain)>;
 using MqttConnectedFn = std::function<bool()>;
 
 class LoraHandler {
@@ -128,6 +127,7 @@ public:
     HealthTriggerResult triggerAllRepeatersCheck(bool manual = true);
     HealthTriggerResult triggerSingleRepeaterCheck(const String& pubkey);
     void publishHeartbeatNow();
+    void ledPulse(uint16_t durationMs);
 
     const RepeaterCacheEntry* getRepeaterCache(const String& pubkey) const;
 
@@ -141,10 +141,19 @@ public:
     }
 
     bool isCheckInProgress() const { return _checkInProgress; }
+    String getActiveRepeaterName() const { return _checkInProgress ? _activeRepeater.name : String(""); }
+    size_t getEnabledRepeaterCount() const;
+    size_t getOnlineRepeaterCount() const;
+    bool hasLastPolledResult() const { return _hasLastCompletedResult; }
+    const RepeaterHealthResult& getLastPolledResult() const { return _lastCompletedResult; }
     time_t getLastHealthCheckEpoch() const { return _lastHealthCheckEpoch; }
     unsigned long getLastHealthCheckMillis() const { return _lastHealthCheckMillis; }
     uint32_t getHealthChecksCompleted() const { return _healthChecksCompleted; }
     uint32_t getPacketsReceived() const { return _packetsReceived; }
+    bool hasNoiseFloor() const { return _hasNoiseFloor; }
+    float getNoiseFloorDbm() const { return _noiseFloorDbm; }
+    uint16_t getObserverBatteryMv() const { return _observerBattMv; }
+    int8_t getObserverBatteryPct() const { return MeshCoreProto::mvToLiIonPercent(_observerBattMv); }
     const String& getLastHealthCheckSummary() const { return _lastHealthCheckSummary; }
 
     // Wandelt ein Array aus 2-Byte-Hex-Hops (z. B. {"1A2B", "3C4D"}) in ein rohes uint8_t-Array um.
@@ -171,6 +180,12 @@ private:
     void processIncomingPackets();
     void processHealthStateMachine(unsigned long now);
     void handleHealthResponsePacket(const uint8_t* packet, size_t len, float rssi, float snr);
+    void ledInit();
+    void ledSetRaw(bool on);
+    void ledLoop(unsigned long now);
+    void sampleNoiseFloor(unsigned long now);
+    void sampleObserverBattery(unsigned long now);
+    uint16_t readBatteryAdcAvg(bool ctrlHigh) const;
 
     bool prepareCryptoForActiveRepeater();
     bool sendLoginReq(const RepeaterConfig& repeater);
@@ -219,6 +234,8 @@ private:
 
     RepeaterConfig _activeRepeater;
     RepeaterHealthResult _activeResult;
+    bool _hasLastCompletedResult = false;
+    RepeaterHealthResult _lastCompletedResult;
     uint8_t _ownPubBytes[32] = {};
     uint8_t _remotePubBytes[32] = {};
     uint8_t _sharedSecret[32] = {};
@@ -236,4 +253,17 @@ private:
 
     unsigned long _lastHeartbeatMs = 0;
     bool _initialHeartbeatSent = false;
+
+    bool _ledActive = false;
+    unsigned long _ledOffAtMs = 0;
+
+    // Observer-eigene Telemetrie (Noise Floor & Akku-ADC)
+    bool _hasNoiseFloor = false;
+    float _noiseFloorDbm = 0.0f;
+    unsigned long _lastNoiseSampleMs = 0;
+
+    uint16_t _observerBattMv = 0;
+    unsigned long _lastBattSampleMs = 0;
+    bool _battCtrlPolarKnown = false;
+    bool _battCtrlActiveHigh = false;
 };

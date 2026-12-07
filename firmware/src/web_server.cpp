@@ -97,6 +97,10 @@ void ObserverWebServer::handleGetStatus(AsyncWebServerRequest* request) {
 
     JsonDocument doc;
     doc["node_name"] = cfg.nodeName;
+    doc["board_name"] = BOARD_NAME;
+    doc["board_slug"] = BOARD_SLUG;
+    doc["firmware_version"] = FIRMWARE_VERSION;
+    doc["has_display"] = (HAS_DISPLAY != 0);
     doc["iata"] = cfg.iata;
     doc["public_key"] = cfg.publicKey;
     doc["uptime_s"] = static_cast<uint32_t>(millis() / 1000UL);
@@ -106,15 +110,43 @@ void ObserverWebServer::handleGetStatus(AsyncWebServerRequest* request) {
     doc["wifi_ip"] = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
     doc["wifi_rssi"] = apMode ? 0 : WiFi.RSSI();
     doc["mqtt_connected"] = mqttConnected;
-    doc["mqtt_host"] = cfg.mqttHost;
-    doc["mqtt_port"] = cfg.mqttPort;
-    doc["mqtt_transport"] = cfg.mqttTransport;
+    JsonArray brokersArr = doc["mqtt_brokers"].to<JsonArray>();
+    size_t brokersEnabled = 0;
+    size_t brokersConnected = 0;
+    if (_statusProvider.getBrokerStatuses) {
+        const auto statuses = _statusProvider.getBrokerStatuses();
+        for (const auto& bs : statuses) {
+            if (bs.enabled) brokersEnabled++;
+            if (bs.enabled && bs.connected) brokersConnected++;
+            JsonObject bo = brokersArr.add<JsonObject>();
+            bo["name"] = bs.name;
+            bo["host"] = bs.host;
+            bo["port"] = bs.port;
+            bo["transport"] = bs.transport;
+            bo["enabled"] = bs.enabled;
+            bo["connected"] = bs.connected;
+        }
+    }
+    doc["mqtt_enabled_count"] = brokersEnabled;
+    doc["mqtt_connected_count"] = brokersConnected;
     doc["status_topic"] = _configManager.getResolvedStatusTopic();
     doc["packets_topic"] = _configManager.getResolvedPacketsTopic();
     doc["health_topic"] = _configManager.getResolvedHealthTopic();
     doc["lora_ready"] = _loraHandler.isReady();
     doc["lora_mock"] = _loraHandler.isMock();
     doc["packets_received"] = _loraHandler.getPacketsReceived();
+    if (_loraHandler.hasNoiseFloor()) {
+        doc["noise_floor"] = roundf(_loraHandler.getNoiseFloorDbm() * 10.0f) / 10.0f;
+    } else {
+        doc["noise_floor"] = nullptr;
+    }
+    doc["battery_mv"] = _loraHandler.getObserverBatteryMv();
+    int8_t obsBattPct = _loraHandler.getObserverBatteryPct();
+    if (obsBattPct >= 0) {
+        doc["battery_pct"] = obsBattPct;
+    } else {
+        doc["battery_pct"] = nullptr;
+    }
     doc["ntp_synced"] = ntpSynced;
     doc["current_epoch"] = static_cast<int64_t>(time(nullptr));
     doc["last_health_check_epoch"] = static_cast<int64_t>(_loraHandler.getLastHealthCheckEpoch());
@@ -246,6 +278,10 @@ void ObserverWebServer::handlePostConfigBody(AsyncWebServerRequest* request,
         if (!_configManager.save()) {
             request->send(500, "application/json", "{\"status\":\"error\",\"message\":\"Speichern auf LittleFS fehlgeschlagen\"}");
             return;
+        }
+
+        if (_statusProvider.onConfigSaved) {
+            _statusProvider.onConfigSaved();
         }
 
         request->send(200, "application/json", "{\"status\":\"ok\",\"message\":\"Konfiguration gespeichert\"}");

@@ -6,7 +6,9 @@
 #include <mqtt_client.h>
 #include <time.h>
 
+#include "board_config.h"
 #include "config_manager.h"
+#include "display_manager.h"
 #include "event_log.h"
 #include "lora_handler.h"
 #include "web_server.h"
@@ -19,16 +21,25 @@ const IPAddress AP_SUBNET(255, 255, 255, 0);
 
 constexpr unsigned long WIFI_CONNECT_TIMEOUT_MS = 30000UL;
 constexpr unsigned long REBOOT_DELAY_MS = 600UL;
+constexpr int MQTT_RECONNECT_BACKOFF_MS = 5000;
 constexpr const char* NTP_SERVER = "pool.ntp.org";
+
+struct MqttBrokerSlot {
+    esp_mqtt_client_handle_t client = nullptr;
+    MqttBrokerConfig cfg;
+    std::atomic<bool> connected{false};
+    std::atomic<bool> needsStatusPublish{false};
+    bool lastLoggedConnected = false;
+    bool active = false;
+};
 
 ConfigManager configManager;
 LoraHandler loraHandler(configManager);
 ObserverWebServer webServer(configManager, loraHandler, 80);
+DisplayManager displayManager;
 
-esp_mqtt_client_handle_t mqttClient = nullptr;
-std::atomic<bool> mqttConnected{false};
-std::atomic<bool> needsStatusPublish{false};
-bool lastLoggedMqttConnected = false;
+MqttBrokerSlot mqttSlots[ConfigManager::MAX_MQTT_BROKERS];
+size_t mqttSlotCount = 0;
 
 bool isApMode = false;
 bool rebootScheduled = false;
@@ -104,20 +115,22 @@ void syncNtpTime() {
     }
 }
 
-void mqttEventHandler(void* /*handlerArgs*/,
+void mqttEventHandler(void* handlerArgs,
                       esp_event_base_t /*base*/,
                       int32_t eventId,
                       void* /*eventData*/) {
+    auto* slot = static_cast<MqttBrokerSlot*>(handlerArgs);
+    if (!slot) {
+        return;
+    }
     switch (static_cast<esp_mqtt_event_id_t>(eventId)) {
         case MQTT_EVENT_CONNECTED:
-            mqttConnected.store(true);
-            needsStatusPublish.store(true);
+            slot->connected.store(true);
+            slot->needsStatusPublish.store(true);
             break;
         case MQTT_EVENT_DISCONNECTED:
-            mqttConnected.store(false);
-            break;
         case MQTT_EVENT_ERROR:
-            mqttConnected.store(false);
+            slot->connected.store(false);
             break;
         default:
             break;
@@ -125,98 +138,179 @@ void mqttEventHandler(void* /*handlerArgs*/,
 }
 
 esp_mqtt_transport_t resolveTransportEnum(const String& transport) {
-    if (transport == "tls") {
-        return MQTT_TRANSPORT_OVER_SSL;
-    }
-    if (transport == "ws") {
-        return MQTT_TRANSPORT_OVER_WS;
-    }
-    if (transport == "wss") {
-        return MQTT_TRANSPORT_OVER_WSS;
-    }
+    if (transport == "tls") return MQTT_TRANSPORT_OVER_SSL;
+    if (transport == "ws") return MQTT_TRANSPORT_OVER_WS;
+    if (transport == "wss") return MQTT_TRANSPORT_OVER_WSS;
     return MQTT_TRANSPORT_OVER_TCP;
 }
 
-void startMqttClient() {
+bool isAnyMqttConnected() {
+    for (size_t i = 0; i < mqttSlotCount; ++i) {
+        if (mqttSlots[i].active && mqttSlots[i].connected.load()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<BrokerStatusInfo> getBrokerStatuses() {
+    std::vector<BrokerStatusInfo> out;
+    const auto& brokers = configManager.getConfig().mqttBrokers;
+    for (size_t i = 0; i < brokers.size() && i < ConfigManager::MAX_MQTT_BROKERS; ++i) {
+        BrokerStatusInfo info;
+        info.name = brokers[i].name;
+        info.host = brokers[i].host;
+        info.port = brokers[i].port;
+        info.transport = brokers[i].transport;
+        info.enabled = brokers[i].enabled;
+        info.connected = (i < mqttSlotCount && mqttSlots[i].active) ? mqttSlots[i].connected.load() : false;
+        out.push_back(std::move(info));
+    }
+    return out;
+}
+
+void startMqttClients() {
     if (isApMode || !configManager.hasValidMqtt()) {
-        Serial.println("[MQTT] Nicht gestartet (AP-Modus oder kein Host konfiguriert).");
+        Serial.println("[MQTT] Keine aktiven Broker konfiguriert oder AP-Modus.");
         return;
     }
+
+    esp_log_level_set("MQTT_CLIENT", ESP_LOG_WARN);
 
     const auto& cfg = configManager.getConfig();
-    const String clientId =
-        cfg.nodeName + "-" + String(static_cast<uint32_t>(ESP.getEfuseMac() & 0xFFFFFF), HEX);
-    const String wsPath = cfg.mqttWsPath.isEmpty() ? String("/") : cfg.mqttWsPath;
-    const bool isWs = (cfg.mqttTransport == "ws" || cfg.mqttTransport == "wss");
-    const bool isTls = (cfg.mqttTransport == "tls" || cfg.mqttTransport == "wss");
+    const uint32_t macLow = static_cast<uint32_t>(ESP.getEfuseMac() & 0xFFFFFF);
+    mqttSlotCount = min(cfg.mqttBrokers.size(), ConfigManager::MAX_MQTT_BROKERS);
 
-    esp_mqtt_client_config_t mqtt_cfg = {};
-    memset(&mqtt_cfg, 0, sizeof(mqtt_cfg));
+    for (size_t i = 0; i < mqttSlotCount; ++i) {
+        auto& slot = mqttSlots[i];
+        slot.cfg = cfg.mqttBrokers[i];
+        slot.connected.store(false);
+        slot.needsStatusPublish.store(false);
+        slot.lastLoggedConnected = false;
+        slot.active = false;
+        slot.client = nullptr;
 
-    mqtt_cfg.host = cfg.mqttHost.c_str();
-    mqtt_cfg.port = cfg.mqttPort;
-    mqtt_cfg.transport = resolveTransportEnum(cfg.mqttTransport);
-    mqtt_cfg.keepalive = cfg.mqttKeepalive;
-    mqtt_cfg.client_id = clientId.isEmpty() ? nullptr : clientId.c_str();
-    mqtt_cfg.username = cfg.mqttUser.isEmpty() ? nullptr : cfg.mqttUser.c_str();
-    mqtt_cfg.password = cfg.mqttPass.isEmpty() ? nullptr : cfg.mqttPass.c_str();
-    mqtt_cfg.disable_auto_reconnect = false;
+        if (!slot.cfg.enabled || slot.cfg.host.isEmpty() || slot.cfg.port == 0) {
+            continue;
+        }
 
-    if (isWs) {
-        mqtt_cfg.path = wsPath.c_str();
-    }
+        const String clientId = cfg.nodeName + "-" + String(macLow, HEX) + "-" + String(i);
+        const String wsPath = slot.cfg.wsPath.isEmpty() ? String("/") : slot.cfg.wsPath;
+        const bool isWs = (slot.cfg.transport == "ws" || slot.cfg.transport == "wss");
+        const bool isTls = (slot.cfg.transport == "tls" || slot.cfg.transport == "wss");
 
-    if (isTls) {
-        // Zertifikatspruefung optional/skipbar fuer selbstsignierte oder wechselnde LetsEncrypt-Certs
-        mqtt_cfg.cert_pem = nullptr;
-        mqtt_cfg.use_global_ca_store = false;
-        mqtt_cfg.crt_bundle_attach = nullptr;
-        mqtt_cfg.skip_cert_common_name_check = cfg.mqttSkipCertVerify;
-    }
+        esp_mqtt_client_config_t mqtt_cfg = {};
+        memset(&mqtt_cfg, 0, sizeof(mqtt_cfg));
 
-    Serial.printf("[MQTT] Starte esp_mqtt_client -> %s://%s:%u%s (client_id=%s, keepalive=%us, skip_cert=%s)\n",
-                  cfg.mqttTransport.c_str(),
-                  cfg.mqttHost.c_str(),
-                  cfg.mqttPort,
-                  isWs ? wsPath.c_str() : "",
-                  clientId.c_str(),
-                  cfg.mqttKeepalive,
-                  cfg.mqttSkipCertVerify ? "true" : "false");
+        mqtt_cfg.host = slot.cfg.host.c_str();
+        mqtt_cfg.port = slot.cfg.port;
+        mqtt_cfg.transport = resolveTransportEnum(slot.cfg.transport);
+        mqtt_cfg.keepalive = slot.cfg.keepalive;
+        mqtt_cfg.client_id = clientId.isEmpty() ? nullptr : clientId.c_str();
+        mqtt_cfg.username = slot.cfg.user.isEmpty() ? nullptr : slot.cfg.user.c_str();
+        mqtt_cfg.password = slot.cfg.pass.isEmpty() ? nullptr : slot.cfg.pass.c_str();
+        mqtt_cfg.disable_auto_reconnect = false;
+        mqtt_cfg.reconnect_timeout_ms = MQTT_RECONNECT_BACKOFF_MS;
 
-    esp_log_level_set("MQTT_CLIENT", ESP_LOG_VERBOSE);
+        if (isWs) {
+            mqtt_cfg.path = wsPath.c_str();
+        }
+        if (isTls) {
+            mqtt_cfg.cert_pem = nullptr;
+            mqtt_cfg.use_global_ca_store = false;
+            mqtt_cfg.crt_bundle_attach = nullptr;
+            mqtt_cfg.skip_cert_common_name_check = slot.cfg.skipCertVerify;
+        }
 
-    mqttClient = esp_mqtt_client_init(&mqtt_cfg);
-    if (!mqttClient) {
-        Serial.println("[MQTT] FEHLER: esp_mqtt_client_init() fehlgeschlagen.");
-        return;
-    }
+        Serial.printf("[MQTT][%u:%s] Starte -> %s://%s:%u%s (pkt=%d st=%d hlth=%d)\n",
+                      static_cast<unsigned>(i),
+                      slot.cfg.name.c_str(),
+                      slot.cfg.transport.c_str(),
+                      slot.cfg.host.c_str(),
+                      slot.cfg.port,
+                      isWs ? wsPath.c_str() : "",
+                      slot.cfg.pubPackets ? 1 : 0,
+                      slot.cfg.pubStatus ? 1 : 0,
+                      slot.cfg.pubHealth ? 1 : 0);
 
-    esp_mqtt_client_register_event(
-        mqttClient,
-        static_cast<esp_mqtt_event_id_t>(ESP_EVENT_ANY_ID),
-        mqttEventHandler,
-        nullptr
-    );
+        slot.client = esp_mqtt_client_init(&mqtt_cfg);
+        if (!slot.client) {
+            Serial.printf("[MQTT][%u:%s] FEHLER: esp_mqtt_client_init() fehlgeschlagen.\n",
+                          static_cast<unsigned>(i), slot.cfg.name.c_str());
+            continue;
+        }
 
-    esp_err_t err = esp_mqtt_client_start(mqttClient);
-    if (err != ESP_OK) {
-        Serial.printf("[MQTT] FEHLER: esp_mqtt_client_start() Code: 0x%x\n", err);
+        esp_mqtt_client_register_event(
+            slot.client,
+            static_cast<esp_mqtt_event_id_t>(ESP_EVENT_ANY_ID),
+            mqttEventHandler,
+            &slot
+        );
+
+        esp_err_t err = esp_mqtt_client_start(slot.client);
+        if (err != ESP_OK) {
+            Serial.printf("[MQTT][%u:%s] FEHLER: esp_mqtt_client_start() Code: 0x%x\n",
+                          static_cast<unsigned>(i), slot.cfg.name.c_str(), err);
+            continue;
+        }
+        slot.active = true;
     }
 }
 
-bool publishMqtt(const String& topic, const String& payload, bool retain = false) {
-    if (!mqttClient || !mqttConnected.load()) {
-        return false;
+void stopAllMqttClients() {
+    for (size_t i = 0; i < mqttSlotCount; ++i) {
+        if (mqttSlots[i].client) {
+            esp_mqtt_client_stop(mqttSlots[i].client);
+        }
     }
-    int msgId = esp_mqtt_client_publish(
-        mqttClient,
-        topic.c_str(),
-        payload.c_str(),
-        static_cast<int>(payload.length()),
-        0,
-        retain ? 1 : 0
-    );
-    return msgId >= 0;
+}
+
+bool mqttPublishPacket(const String& topic, const String& payload) {
+    bool anyOk = false;
+    for (size_t i = 0; i < mqttSlotCount; ++i) {
+        auto& s = mqttSlots[i];
+        if (!s.active || !s.client || !s.connected.load() || !s.cfg.pubPackets) continue;
+        if (esp_mqtt_client_publish(s.client, topic.c_str(), payload.c_str(),
+                                    static_cast<int>(payload.length()), 0, 0) >= 0) {
+            anyOk = true;
+        }
+    }
+    return anyOk;
+}
+
+bool mqttPublishStatus(const String& topic, const String& payload) {
+    bool anyOk = false;
+    for (size_t i = 0; i < mqttSlotCount; ++i) {
+        auto& s = mqttSlots[i];
+        if (!s.active || !s.client || !s.connected.load() || !s.cfg.pubStatus) continue;
+        if (esp_mqtt_client_publish(s.client, topic.c_str(), payload.c_str(),
+                                    static_cast<int>(payload.length()), 0, 1) >= 0) {
+            anyOk = true;
+        }
+    }
+    return anyOk;
+}
+
+bool mqttPublishHealth(const String& topic, const String& payload) {
+    bool anyOk = false;
+    for (size_t i = 0; i < mqttSlotCount; ++i) {
+        auto& s = mqttSlots[i];
+        if (!s.active || !s.client || !s.connected.load() || !s.cfg.pubHealth) continue;
+        if (esp_mqtt_client_publish(s.client, topic.c_str(), payload.c_str(),
+                                    static_cast<int>(payload.length()), 0, 1) >= 0) {
+            anyOk = true;
+        }
+    }
+    return anyOk;
+}
+
+bool dispatchMqttPublish(MqttMsgKind kind, const String& topic, const String& payload, bool /*retain*/) {
+    switch (kind) {
+        case MqttMsgKind::PACKET: return mqttPublishPacket(topic, payload);
+        case MqttMsgKind::STATUS: return mqttPublishStatus(topic, payload);
+        case MqttMsgKind::HEALTH: return mqttPublishHealth(topic, payload);
+    }
+    return false;
 }
 }  // namespace
 
@@ -225,20 +319,32 @@ void setup() {
     delay(500);
     Serial.println();
     Serial.println("==========================================");
-    Serial.println("  CarinthiaMesh Observer (ESP32-S3 MVP)   ");
+    Serial.printf("  CarinthiaMesh Observer (%s)\n", HARDWARE_MODEL);
     Serial.println("==========================================");
 
-    // 1. Konfiguration aus LittleFS laden
+    // 0. Konfiguration aus LittleFS laden
     configManager.begin();
     EventLog::instance().log("SYS", "info", "Observer gestartet (" + String(FIRMWARE_VERSION) + ")");
 
-    // 2. Wio-SX1262 (LoRa & Scheduler) komplett initialisieren, bevor Netzwerk/MQTT startet
+    // 1. Display (falls vorhanden) mit geladener Config & Callbacks starten
+    DisplayCallbacks dispCb;
+    dispCb.onFetchAll = []() {
+        loraHandler.triggerAllRepeatersCheck(true);
+    };
+    dispCb.onReboot = []() {
+        rebootScheduled = true;
+        rebootRequestedAtMs = millis();
+    };
+    displayManager.setCallbacks(dispCb);
+    displayManager.begin(&configManager);
+
+    // 2. SX1262 (LoRa & Scheduler) komplett initialisieren, bevor Netzwerk/MQTT startet
     loraHandler.setMqttCallbacks(
-        [](const String& topic, const String& payload, bool retain) -> bool {
-            return publishMqtt(topic, payload, retain);
+        [](MqttMsgKind kind, const String& topic, const String& payload, bool retain) -> bool {
+            return dispatchMqttPublish(kind, topic, payload, retain);
         },
         []() -> bool {
-            return mqttConnected.load();
+            return isAnyMqttConnected();
         }
     );
     loraHandler.begin();
@@ -256,17 +362,21 @@ void setup() {
     // 4. Webserver & REST-API starten
     SystemStatusProvider statusProvider;
     statusProvider.isApMode = []() { return isApMode; };
-    statusProvider.isMqttConnected = []() { return mqttConnected.load(); };
+    statusProvider.isMqttConnected = []() { return isAnyMqttConnected(); };
+    statusProvider.getBrokerStatuses = []() { return getBrokerStatuses(); };
     statusProvider.isNtpSynced = []() { return isNtpSynced(); };
     statusProvider.requestReboot = []() {
         rebootScheduled = true;
         rebootRequestedAtMs = millis();
     };
+    statusProvider.onConfigSaved = []() {
+        displayManager.applyConfig(configManager.getConfig());
+    };
     webServer.begin(statusProvider);
 
-    // 5. MQTT erst starten, wenn LoRa, WLAN und Webserver bereit sind
+    // 5. Alle aktivierten MQTT-Broker erst starten, wenn LoRa, WLAN und Webserver bereit sind
     if (wifiConnected) {
-        startMqttClient();
+        startMqttClients();
     }
 
     Serial.println("[SYS] Setup abgeschlossen.");
@@ -275,28 +385,69 @@ void setup() {
 void loop() {
     if (rebootScheduled && (millis() - rebootRequestedAtMs) >= REBOOT_DELAY_MS) {
         Serial.println("[SYS] Neustart wird ausgefuehrt...");
-        if (mqttClient) {
-            esp_mqtt_client_stop(mqttClient);
-        }
+        stopAllMqttClients();
         delay(50);
         ESP.restart();
     }
 
-    const bool mqttNow = mqttConnected.load();
-    if (mqttNow != lastLoggedMqttConnected) {
-        lastLoggedMqttConnected = mqttNow;
-        if (mqttNow) {
-            EventLog::instance().log("MQTT", "ok", "Mit Broker verbunden (" + configManager.getConfig().mqttHost + ")");
-        } else {
-            EventLog::instance().log("MQTT", "warn", "Verbindung zum Broker getrennt");
+    bool triggerStatusHeartbeat = false;
+    for (size_t i = 0; i < mqttSlotCount; ++i) {
+        auto& slot = mqttSlots[i];
+        if (!slot.active) continue;
+
+        const bool nowConn = slot.connected.load();
+        if (nowConn != slot.lastLoggedConnected) {
+            slot.lastLoggedConnected = nowConn;
+            if (nowConn) {
+                EventLog::instance().log("MQTT", "ok", "Verbunden: " + slot.cfg.name + " (" + slot.cfg.host + ")");
+            } else {
+                EventLog::instance().log("MQTT", "warn", "Getrennt: " + slot.cfg.name);
+            }
+        }
+        if (slot.needsStatusPublish.exchange(false) && nowConn && slot.cfg.pubStatus) {
+            triggerStatusHeartbeat = true;
         }
     }
 
-    if (needsStatusPublish.exchange(false) && mqttNow) {
-        Serial.println("[MQTT] Verbunden (esp_mqtt_client) - sende initialen Status.");
+    if (triggerStatusHeartbeat) {
         loraHandler.publishHeartbeatNow();
     }
 
     loraHandler.loop();
+
+#if HAS_DISPLAY
+    DisplaySnapshot snap;
+    snap.apMode = isApMode;
+    snap.apSsid = AP_SSID;
+    snap.wifiConnected = (!isApMode && WiFi.status() == WL_CONNECTED);
+    snap.ipAddress = isApMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+    snap.wifiRssi = snap.wifiConnected ? WiFi.RSSI() : 0;
+    snap.mqttConnected = isAnyMqttConnected();
+    snap.uptimeS = static_cast<uint32_t>(millis() / 1000UL);
+    snap.rxPackets = loraHandler.getPacketsReceived();
+    snap.hasNoiseFloor = loraHandler.hasNoiseFloor();
+    snap.noiseFloorDbm = loraHandler.getNoiseFloorDbm();
+    snap.observerBattMv = loraHandler.getObserverBatteryMv();
+    snap.observerBattPct = loraHandler.getObserverBatteryPct();
+
+    snap.repeatersOnline = loraHandler.getOnlineRepeaterCount();
+    snap.repeatersEnabled = loraHandler.getEnabledRepeaterCount();
+    snap.lastCheckEpoch = loraHandler.getLastHealthCheckEpoch();
+    snap.checkInProgress = loraHandler.isCheckInProgress();
+    snap.activeRepeaterName = loraHandler.getActiveRepeaterName();
+
+    snap.hasLastRepeater = loraHandler.hasLastPolledResult();
+    if (snap.hasLastRepeater) {
+        const auto& last = loraHandler.getLastPolledResult();
+        snap.lastRepeaterName = last.repeaterName;
+        snap.lastRepeaterOnline = last.online;
+        snap.lastRepeaterBattMv = last.status.valid ? last.status.battMv : 0;
+        snap.lastRepeaterBattPct = last.status.valid ? last.status.battPct : -1;
+        snap.lastRepeaterRssi = last.rssi;
+        snap.lastRepeaterSnr = last.snr;
+    }
+    displayManager.loop(snap);
+#endif
+
     delay(10);
 }

@@ -11,6 +11,22 @@ struct RepeaterConfig {
     bool enabled = true;
 };
 
+struct MqttBrokerConfig {
+    bool enabled = true;
+    String name = "CoreScope";
+    String host;
+    uint16_t port = 1883;
+    String transport = "tcp";  // tcp, tls, ws, wss
+    String wsPath = "/";
+    uint16_t keepalive = 60;
+    bool skipCertVerify = true;
+    String user;
+    String pass;
+    bool pubPackets = true;
+    bool pubStatus = true;
+    bool pubHealth = true;
+};
+
 struct ObserverConfig {
     String nodeName = "cm-observer-01";
     String iata = "KLU";
@@ -21,18 +37,18 @@ struct ObserverConfig {
     String wifiSsid;
     String wifiPass;
 
-    String mqttHost;
-    uint16_t mqttPort = 1883;
-    String mqttTransport = "tcp";  // tcp, tls, ws, wss
-    String mqttWsPath = "/";
-    uint16_t mqttKeepalive = 60;
-    bool mqttSkipCertVerify = true;
-    String mqttUser;
-    String mqttPass;
+    std::vector<MqttBrokerConfig> mqttBrokers;
 
     String statusTopic = "meshcore/{IATA}/{PUBLIC_KEY}/status";
     String packetsTopic = "meshcore/{IATA}/{PUBLIC_KEY}/packets";
     String healthTopic = "carinthiamesh/health";
+
+    bool displayAutorotate = false;
+    uint16_t displayIdleTimeoutS = 60;
+    String displayScreensaver = "dotwave";
+    uint8_t displayBrightness = 200;
+    bool displayFlip = false;
+    bool ledEnabled = true;
 
     std::vector<RepeaterConfig> repeaters;
 };
@@ -40,6 +56,7 @@ struct ObserverConfig {
 class ConfigManager {
 public:
     static constexpr const char* CONFIG_PATH = "/config.json";
+    static constexpr size_t MAX_MQTT_BROKERS = 4;
 
     bool begin();
     bool load();
@@ -68,6 +85,7 @@ public:
 private:
     static String normalizeTransport(const String& raw);
     static String normalizeWsPath(const String& raw);
+    static String normalizeScreensaver(const String& raw);
     static String bytesToHex(const uint8_t* data, size_t len);
 
     ObserverConfig _config;

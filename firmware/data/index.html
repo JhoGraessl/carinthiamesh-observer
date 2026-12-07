@@ -493,9 +493,14 @@
           <div class="card-sub mono" id="st-mqtt-sub">--</div>
         </div>
         <div class="card">
-          <div class="card-label">Free Heap / LoRa</div>
-          <div class="card-value num" id="st-heap">--</div>
+          <div class="card-label">LoRa / Noise Floor</div>
+          <div class="card-value num" id="st-nf">--</div>
           <div class="card-sub num" id="st-lora">LoRa: --</div>
+        </div>
+        <div class="card">
+          <div class="card-label">System / Akku</div>
+          <div class="card-value num" id="st-batt">--</div>
+          <div class="card-sub num" id="st-heap">Heap: --</div>
         </div>
       </div>
 
@@ -582,12 +587,67 @@
               <input type="text" id="cfg-corescope-url" placeholder="https://map.carinthiamesh.com" value="https://map.carinthiamesh.com">
             </div>
             <div class="full-span">
+              <label class="checkbox-row">
+                <input type="checkbox" id="cfg-led-enabled" checked>
+                <span>Onboard Status-LED bei LoRa RX (50ms) / TX (120ms) aktivieren</span>
+              </label>
+            </div>
+            <div class="full-span">
               <label for="cfg-public-key">Observer Public Key (Ed25519 — Private Key bleibt geschuetzt)</label>
               <input type="text" id="cfg-public-key" class="mono" readonly placeholder="Wird beim Booten automatisch generiert...">
               <div class="actions">
                 <button type="button" class="btn btn-sm btn-secondary" onclick="copyPublicKey()">Public Key kopieren</button>
                 <button type="button" class="btn btn-sm btn-danger" onclick="regenerateKeypair()">Neues Keypair generieren</button>
               </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" id="panel-display-cfg" style="display:none;">
+          <h2>Display (OLED)</h2>
+          <div style="display:flex; flex-wrap:wrap; gap:20px; align-items:flex-start;">
+            <div style="flex:1 1 360px;">
+              <div class="form-grid">
+                <div>
+                  <label for="cfg-disp-saver">Screensaver</label>
+                  <select id="cfg-disp-saver" onchange="updateOledPreviewControls()">
+                    <option value="dotwave">3D Perspektiv-Dot-Wave (dotwave)</option>
+                    <option value="terrain">3D Gebirgsflug (terrain)</option>
+                    <option value="torus">3D Torus + Bayer (torus)</option>
+                    <option value="plasma">2D Plasma + Bayer (plasma)</option>
+                    <option value="eyes">Roboter-Augen (eyes)</option>
+                    <option value="matrix">1-Bit Matrix Regen (matrix)</option>
+                    <option value="life">Conway's Game of Life (life)</option>
+                    <option value="stars">3D Starfield (stars)</option>
+                    <option value="radar">LoRa Radar (radar)</option>
+                    <option value="bounce">Bouncing Logo / Uhrzeit (bounce)</option>
+                    <option value="off">Display aus (off)</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="cfg-disp-idle">Idle-Timeout (Sekunden, 0 = aus)</label>
+                  <input type="number" id="cfg-disp-idle" class="num" min="0" max="3600" value="60">
+                </div>
+                <div>
+                  <label for="cfg-disp-bright">Helligkeit: <span id="cfg-disp-bright-val" class="num">200</span> / 255</label>
+                  <input type="range" id="cfg-disp-bright" min="1" max="255" value="200" style="width:100%; accent-color:var(--accent);" oninput="document.getElementById('cfg-disp-bright-val').textContent=this.value; updateOledPreviewControls();">
+                </div>
+                <div style="display:flex; flex-direction:column; justify-content:center; gap:8px;">
+                  <label class="checkbox-row">
+                    <input type="checkbox" id="cfg-disp-autorot">
+                    <span>Seiten automatisch wechseln (10s)</span>
+                  </label>
+                  <label class="checkbox-row">
+                    <input type="checkbox" id="cfg-disp-flip" onchange="updateOledPreviewControls()">
+                    <span>Anzeige um 180° drehen (Flip)</span>
+                  </label>
+                </div>
+              </div>
+              <div class="hint">Aenderungen werden nach dem Speichern sofort live auf dem OLED uebernommen.</div>
+            </div>
+            <div style="flex:0 0 auto;">
+              <div class="card-label" style="margin-bottom:6px;">Live-Vorschau (128x64)</div>
+              <canvas id="oled-preview" width="128" height="64" style="width:256px; height:128px; image-rendering:pixelated; background:#000000; border:1px solid #352a55; display:block; border-radius:4px;"></canvas>
             </div>
           </div>
         </section>
@@ -607,47 +667,16 @@
         </section>
 
         <section class="panel">
-          <h2>MQTT Broker &amp; Topics</h2>
+          <h2>MQTT-Broker (max. 4 parallel)</h2>
+          <div id="brokers-container"></div>
+          <div class="actions">
+            <button type="button" class="btn btn-secondary" onclick="addBrokerRow()">+ Broker hinzufuegen</button>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2>MQTT Topics</h2>
           <div class="form-grid">
-            <div>
-              <label for="cfg-mqtt-transport">Transport</label>
-              <select id="cfg-mqtt-transport">
-                <option value="tcp">tcp (mqtt://)</option>
-                <option value="tls">tls (mqtts://)</option>
-                <option value="ws">ws (ws://)</option>
-                <option value="wss">wss (wss://)</option>
-              </select>
-            </div>
-            <div>
-              <label for="cfg-mqtt-host">Host / IP</label>
-              <input type="text" id="cfg-mqtt-host" placeholder="mqtt.carinthiamesh.at">
-            </div>
-            <div>
-              <label for="cfg-mqtt-port">Port</label>
-              <input type="number" id="cfg-mqtt-port" class="num" min="1" max="65535" value="1883">
-            </div>
-            <div>
-              <label for="cfg-mqtt-ws-path">WebSocket-Pfad (ws / wss)</label>
-              <input type="text" id="cfg-mqtt-ws-path" class="mono" placeholder="/" value="/">
-            </div>
-            <div>
-              <label for="cfg-mqtt-keepalive">Keepalive (Sekunden)</label>
-              <input type="number" id="cfg-mqtt-keepalive" class="num" min="5" max="3600" value="60">
-            </div>
-            <div>
-              <label for="cfg-mqtt-user">Benutzername</label>
-              <input type="text" id="cfg-mqtt-user">
-            </div>
-            <div>
-              <label for="cfg-mqtt-pass">Passwort</label>
-              <input type="password" id="cfg-mqtt-pass">
-            </div>
-            <div style="display:flex; align-items:flex-end; padding-bottom:6px;">
-              <label class="checkbox-row">
-                <input type="checkbox" id="cfg-mqtt-skip-cert" checked>
-                <span>TLS/WSS Zertifikatspruefung ueberspringen</span>
-              </label>
-            </div>
             <div class="full-span">
               <label for="cfg-status-topic">Status Topic (Heartbeat, retain=1)</label>
               <input type="text" id="cfg-status-topic" class="mono" value="meshcore/{IATA}/{PUBLIC_KEY}/status">
@@ -730,14 +759,17 @@
 
       if (tab === 'config') {
         loadConfig().then(() => {
+          updateOledPreviewControls();
           if (!coreScopeAutoLoaded) {
             coreScopeAutoLoaded = true;
             loadCoreScopeNodes();
           }
         });
       } else if (tab === 'logs') {
+        stopOledPreview();
         loadLogs();
       } else {
+        stopOledPreview();
         loadStatus();
       }
     }
@@ -763,7 +795,13 @@
         const d = await res.json();
 
         document.getElementById('hdr-node').textContent =
-          d.node_name + ' [' + (d.iata || 'KLU') + '] · ' + d.wifi_mode + ' (' + d.wifi_ip + ')';
+          d.node_name + ' [' + (d.iata || 'KLU') + '] · ' + (d.board_name || '') + ' · ' + d.wifi_mode + ' (' + d.wifi_ip + ')';
+
+        const dispPanel = document.getElementById('panel-display-cfg');
+        if (dispPanel) {
+          dispPanel.style.display = d.has_display ? 'block' : 'none';
+          updateOledPreviewControls();
+        }
 
         document.getElementById('st-uptime').textContent = formatUptime(d.uptime_s || 0);
         document.getElementById('st-ntp').textContent =
@@ -781,15 +819,43 @@
         }
 
         const mqttEl = document.getElementById('st-mqtt');
-        mqttEl.textContent = d.mqtt_connected ? 'Verbunden' : 'Getrennt';
-        mqttEl.className = 'card-value ' + (d.mqtt_connected ? 'c-ok' : 'c-err');
-        document.getElementById('st-mqtt-sub').textContent =
-          (d.mqtt_transport || 'tcp') + '://' + (d.mqtt_host || '--') + ':' + (d.mqtt_port || 1883);
+        const brokers = d.mqtt_brokers || [];
+        const enCount = d.mqtt_enabled_count || 0;
+        const connCount = d.mqtt_connected_count || 0;
+        if (enCount === 0) {
+          mqttEl.textContent = 'Kein Broker';
+          mqttEl.className = 'card-value';
+          document.getElementById('st-mqtt-sub').textContent = 'Unter Konfiguration hinzufuegen';
+        } else {
+          mqttEl.textContent = connCount + '/' + enCount + ' MQTT';
+          mqttEl.className = 'card-value num ' + (connCount === enCount ? 'c-ok' : (connCount > 0 ? 'c-warn' : 'c-err'));
+          document.getElementById('st-mqtt-sub').innerHTML = brokers
+            .filter(b => b.enabled)
+            .map(b => '<span class="' + (b.connected ? 'c-ok' : 'c-err') + '">●</span> ' + escapeHtml(b.name || b.host))
+            .join(' · ');
+        }
 
-        document.getElementById('st-heap').textContent = Math.round((d.free_heap || 0) / 1024) + ' KB';
+        document.getElementById('st-nf').textContent =
+          (d.noise_floor !== undefined && d.noise_floor !== null)
+            ? (Number(d.noise_floor).toFixed(1) + ' dBm')
+            : '--';
         document.getElementById('st-lora').textContent =
-          'LoRa: ' + (d.lora_ready ? (d.lora_mock ? 'MOCK' : 'SX1262') : 'FEHLER') +
+          (d.lora_ready ? (d.lora_mock ? 'MOCK' : 'SX1262') : 'FEHLER') +
           ' · RX: ' + (d.packets_received || 0);
+
+        const battEl = document.getElementById('st-batt');
+        if (d.battery_mv && d.battery_mv > 0) {
+          if (d.battery_pct !== undefined && d.battery_pct !== null) {
+            const cls = d.battery_pct >= 50 ? 'c-ok' : (d.battery_pct >= 20 ? 'c-warn' : 'c-err');
+            battEl.innerHTML = d.battery_mv + ' mV <span class="' + cls + '">(' + d.battery_pct + '%)</span>';
+          } else {
+            battEl.textContent = d.battery_mv + ' mV';
+          }
+        } else {
+          battEl.textContent = 'USB Power';
+        }
+        document.getElementById('st-heap').textContent =
+          'Heap: ' + Math.round((d.free_heap || 0) / 1024) + ' KB';
 
         document.getElementById('st-topic-status').textContent = d.status_topic || '--';
         document.getElementById('st-topic-packets').textContent = d.packets_topic || '--';
@@ -1139,6 +1205,77 @@
       showBanner('Repeater "' + (name || pubkey.slice(0, 8)) + '" uebernommen. Bitte 2-Byte-Pfad eintragen und speichern.', 'ok');
     }
 
+    /* BROKER ROWS */
+    function addBrokerRow(broker) {
+      const container = document.getElementById('brokers-container');
+      if (container.querySelectorAll('.broker-item').length >= 4) {
+        showBanner('Maximal 4 MQTT-Broker gleichzeitig moeglich.', 'error');
+        return;
+      }
+      const b = broker || {
+        enabled: true, name: 'CoreScope', host: '', port: 1883,
+        transport: 'tcp', ws_path: '/', keepalive: 60, skip_cert_verify: true,
+        user: '', pass: '', pub_packets: true, pub_status: true, pub_health: true
+      };
+      const div = document.createElement('div');
+      div.className = 'repeater-item broker-item';
+      div.innerHTML = `
+        <div class="repeater-head">
+          <label class="checkbox-row">
+            <input type="checkbox" class="brk-enabled" ${b.enabled !== false ? 'checked' : ''}>
+            <span>Aktiviert</span>
+          </label>
+          <button type="button" class="btn btn-sm btn-danger" onclick="this.closest('.broker-item').remove()">Entfernen</button>
+        </div>
+        <div class="form-grid">
+          <div>
+            <label>Name</label>
+            <input type="text" class="brk-name" value="${escapeHtml(b.name)}" placeholder="CoreScope">
+          </div>
+          <div>
+            <label>Transport</label>
+            <select class="brk-transport">
+              <option value="tcp" ${(b.transport || 'tcp') === 'tcp' ? 'selected' : ''}>tcp (mqtt://)</option>
+              <option value="tls" ${b.transport === 'tls' ? 'selected' : ''}>tls (mqtts://)</option>
+              <option value="ws" ${b.transport === 'ws' ? 'selected' : ''}>ws (ws://)</option>
+              <option value="wss" ${b.transport === 'wss' ? 'selected' : ''}>wss (wss://)</option>
+            </select>
+          </div>
+          <div>
+            <label>Host / IP</label>
+            <input type="text" class="brk-host" value="${escapeHtml(b.host)}" placeholder="mqtt.carinthiamesh.at">
+          </div>
+          <div>
+            <label>Port</label>
+            <input type="number" class="brk-port num" min="1" max="65535" value="${b.port || 1883}">
+          </div>
+          <div>
+            <label>WebSocket-Pfad</label>
+            <input type="text" class="brk-wspath mono" value="${escapeHtml(b.ws_path || '/')}" placeholder="/">
+          </div>
+          <div>
+            <label>Keepalive (s)</label>
+            <input type="number" class="brk-keepalive num" min="5" max="3600" value="${b.keepalive || 60}">
+          </div>
+          <div>
+            <label>Benutzername</label>
+            <input type="text" class="brk-user" value="${escapeHtml(b.user)}">
+          </div>
+          <div>
+            <label>Passwort</label>
+            <input type="password" class="brk-pass" value="${escapeHtml(b.pass || b.password || '')}">
+          </div>
+          <div class="full-span" style="display:flex; flex-wrap:wrap; gap:16px; padding-top:4px;">
+            <label class="checkbox-row"><input type="checkbox" class="brk-pub-packets" ${b.pub_packets !== false ? 'checked' : ''}><span>Packets</span></label>
+            <label class="checkbox-row"><input type="checkbox" class="brk-pub-status" ${b.pub_status !== false ? 'checked' : ''}><span>Status</span></label>
+            <label class="checkbox-row"><input type="checkbox" class="brk-pub-health" ${b.pub_health !== false ? 'checked' : ''}><span>Health</span></label>
+            <label class="checkbox-row"><input type="checkbox" class="brk-skipcert" ${b.skip_cert_verify !== false ? 'checked' : ''}><span>TLS Skip-Verify</span></label>
+          </div>
+        </div>
+      `;
+      container.appendChild(div);
+    }
+
     /* CONFIG */
     function addRepeaterRow(rep) {
       const r = rep || { name: '', pubkey: '', admin_pass: '', path: [], enabled: true };
@@ -1197,24 +1334,31 @@
         document.getElementById('cfg-corescope-url').value = cfg.corescope_url || 'https://map.carinthiamesh.com';
         document.getElementById('cfg-public-key').value = cfg.public_key || '';
 
+        document.getElementById('cfg-disp-autorot').checked = cfg.display_autorotate === true;
+        document.getElementById('cfg-disp-idle').value = (cfg.display_idle_timeout_s !== undefined) ? cfg.display_idle_timeout_s : 60;
+        document.getElementById('cfg-disp-saver').value = cfg.display_screensaver || 'dotwave';
+        const br = (cfg.display_brightness !== undefined) ? cfg.display_brightness : 200;
+        document.getElementById('cfg-disp-bright').value = br;
+        document.getElementById('cfg-disp-bright-val').textContent = br;
+        document.getElementById('cfg-disp-flip').checked = cfg.display_flip === true;
+        document.getElementById('cfg-led-enabled').checked = cfg.led_enabled !== false;
+        updateOledPreviewControls();
+
         document.getElementById('cfg-wifi-ssid').value = (cfg.wifi && cfg.wifi.ssid) || '';
         document.getElementById('cfg-wifi-pass').value = (cfg.wifi && cfg.wifi.password) || '';
 
-        const mqtt = cfg.mqtt || {};
-        document.getElementById('cfg-mqtt-transport').value = mqtt.transport || 'tcp';
-        document.getElementById('cfg-mqtt-host').value = mqtt.host || '';
-        document.getElementById('cfg-mqtt-port').value = mqtt.port || 1883;
-        document.getElementById('cfg-mqtt-ws-path').value = mqtt.ws_path || '/';
-        document.getElementById('cfg-mqtt-keepalive').value = mqtt.keepalive || 60;
-        document.getElementById('cfg-mqtt-skip-cert').checked = mqtt.skip_cert_verify !== false;
-        document.getElementById('cfg-mqtt-user').value = mqtt.user || '';
-        document.getElementById('cfg-mqtt-pass').value = mqtt.password || '';
+        const brkContainer = document.getElementById('brokers-container');
+        brkContainer.innerHTML = '';
+        if (Array.isArray(cfg.mqtt_brokers)) {
+          cfg.mqtt_brokers.forEach(addBrokerRow);
+        }
+
         document.getElementById('cfg-status-topic').value =
-          mqtt.status_topic || 'meshcore/{IATA}/{PUBLIC_KEY}/status';
+          cfg.status_topic || 'meshcore/{IATA}/{PUBLIC_KEY}/status';
         document.getElementById('cfg-packets-topic').value =
-          mqtt.packets_topic || 'meshcore/{IATA}/{PUBLIC_KEY}/packets';
+          cfg.packets_topic || 'meshcore/{IATA}/{PUBLIC_KEY}/packets';
         document.getElementById('cfg-health-topic').value =
-          mqtt.health_topic || 'carinthiamesh/health';
+          cfg.health_topic || 'carinthiamesh/health';
 
         const container = document.getElementById('repeaters-container');
         container.innerHTML = '';
@@ -1262,7 +1406,7 @@
       const repeaters = [];
       let validationError = null;
 
-      document.querySelectorAll('.repeater-item').forEach(item => {
+      document.querySelectorAll('#repeaters-container .repeater-item').forEach(item => {
         if (validationError) return;
         const name = item.querySelector('.rep-name').value.trim();
         if (!name) return;
@@ -1293,27 +1437,45 @@
         return;
       }
 
+      const mqtt_brokers = [];
+      document.querySelectorAll('#brokers-container .broker-item').forEach(item => {
+        const host = item.querySelector('.brk-host').value.trim();
+        if (!host) return;
+        mqtt_brokers.push({
+          enabled: item.querySelector('.brk-enabled').checked,
+          name: item.querySelector('.brk-name').value.trim() || 'Broker',
+          host: host,
+          port: parseInt(item.querySelector('.brk-port').value, 10) || 1883,
+          transport: item.querySelector('.brk-transport').value,
+          ws_path: item.querySelector('.brk-wspath').value.trim() || '/',
+          keepalive: parseInt(item.querySelector('.brk-keepalive').value, 10) || 60,
+          skip_cert_verify: item.querySelector('.brk-skipcert').checked,
+          user: item.querySelector('.brk-user').value.trim(),
+          pass: item.querySelector('.brk-pass').value,
+          pub_packets: item.querySelector('.brk-pub-packets').checked,
+          pub_status: item.querySelector('.brk-pub-status').checked,
+          pub_health: item.querySelector('.brk-pub-health').checked
+        });
+      });
+
       const payload = {
         node_name: document.getElementById('cfg-node-name').value.trim(),
         iata: document.getElementById('cfg-iata').value.trim().toUpperCase(),
         corescope_url: document.getElementById('cfg-corescope-url').value.trim() || 'https://map.carinthiamesh.com',
+        display_autorotate: document.getElementById('cfg-disp-autorot').checked,
+        display_idle_timeout_s: Math.max(0, parseInt(document.getElementById('cfg-disp-idle').value, 10) || 0),
+        display_screensaver: document.getElementById('cfg-disp-saver').value,
+        display_brightness: Math.min(255, Math.max(1, parseInt(document.getElementById('cfg-disp-bright').value, 10) || 200)),
+        display_flip: document.getElementById('cfg-disp-flip').checked,
+        led_enabled: document.getElementById('cfg-led-enabled').checked,
+        status_topic: document.getElementById('cfg-status-topic').value.trim(),
+        packets_topic: document.getElementById('cfg-packets-topic').value.trim(),
+        health_topic: document.getElementById('cfg-health-topic').value.trim(),
         wifi: {
           ssid: document.getElementById('cfg-wifi-ssid').value.trim(),
           password: document.getElementById('cfg-wifi-pass').value
         },
-        mqtt: {
-          transport: document.getElementById('cfg-mqtt-transport').value,
-          host: document.getElementById('cfg-mqtt-host').value.trim(),
-          port: parseInt(document.getElementById('cfg-mqtt-port').value, 10) || 1883,
-          ws_path: document.getElementById('cfg-mqtt-ws-path').value.trim() || '/',
-          keepalive: parseInt(document.getElementById('cfg-mqtt-keepalive').value, 10) || 60,
-          skip_cert_verify: document.getElementById('cfg-mqtt-skip-cert').checked,
-          user: document.getElementById('cfg-mqtt-user').value.trim(),
-          password: document.getElementById('cfg-mqtt-pass').value,
-          status_topic: document.getElementById('cfg-status-topic').value.trim(),
-          packets_topic: document.getElementById('cfg-packets-topic').value.trim(),
-          health_topic: document.getElementById('cfg-health-topic').value.trim()
-        },
+        mqtt_brokers: mqtt_brokers,
         repeaters: repeaters
       };
 
@@ -1328,6 +1490,335 @@
         showBanner('Konfiguration gespeichert. Fuer WLAN/MQTT-Aenderungen bitte neu starten.', 'ok');
       } catch (err) {
         showBanner('Fehler beim Speichern: ' + err.message, 'error');
+      }
+    }
+
+    /* LIVE OLED PREVIEW CANVAS (128x64 @ ~18 FPS) */
+    const oledPrev = {
+      rafId: null,
+      lastTs: 0,
+      stars: Array.from({ length: 24 }, () => ({ x: (Math.random() - 0.5) * 128, y: (Math.random() - 0.5) * 64, z: 10 + Math.random() * 110 })),
+      radarAngle: 0,
+      pings: Array.from({ length: 4 }, () => ({ a: Math.random() * Math.PI * 2, r: 8 + Math.random() * 20, i: 0 })),
+      bx: 12, by: 20, bvx: 1.6, bvy: 1.1,
+      wavePhase: 0,
+      eyeLook: 0, eyeTarget: 0, eyeNextLook: 0, eyeBlink: 0, eyeNextBlink: 0,
+      matrix: Array.from({ length: 16 }, () => ({ y: Math.random() * 64 - 32, sp: 1.6 + Math.random() * 2.4, len: 10 + Math.floor(Math.random() * 18) })),
+      ax: 0.4, ay: 0.2, az: 0,
+      life: new Uint8Array(64 * 32),
+      lifeNext: new Uint8Array(64 * 32),
+      lifeGen: 0
+    };
+
+    function seedOledLife() {
+      for (let i = 0; i < oledPrev.life.length; i++) {
+        oledPrev.life[i] = Math.random() < 0.28 ? 1 : 0;
+      }
+      oledPrev.lifeGen = 0;
+    }
+    seedOledLife();
+
+    function stopOledPreview() {
+      if (oledPrev.rafId !== null) {
+        cancelAnimationFrame(oledPrev.rafId);
+        oledPrev.rafId = null;
+      }
+    }
+
+    function updateOledPreviewControls() {
+      const canvas = document.getElementById('oled-preview');
+      const panel = document.getElementById('panel-display-cfg');
+      const configTab = document.getElementById('tab-config');
+      if (!canvas || !panel || !configTab) return;
+
+      const visible = configTab.classList.contains('active') && panel.style.display !== 'none';
+      const saver = document.getElementById('cfg-disp-saver').value || 'stars';
+      const bright = parseInt(document.getElementById('cfg-disp-bright').value, 10) || 200;
+      const flip = document.getElementById('cfg-disp-flip').checked;
+
+      canvas.style.transform = flip ? 'rotate(180deg)' : 'none';
+
+      if (!visible) {
+        stopOledPreview();
+        return;
+      }
+
+      if (saver === 'off') {
+        stopOledPreview();
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, 128, 64);
+        ctx.fillStyle = 'rgba(154, 144, 176, 0.55)';
+        ctx.font = '10px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('Display Aus', 64, 36);
+        ctx.textAlign = 'left';
+        return;
+      }
+
+      if (oledPrev.rafId === null) {
+        oledPrev.lastTs = 0;
+        oledPrev.rafId = requestAnimationFrame(stepOledPreview);
+      }
+    }
+
+    function stepOledPreview(ts) {
+      const panel = document.getElementById('panel-display-cfg');
+      const configTab = document.getElementById('tab-config');
+      const saver = document.getElementById('cfg-disp-saver').value || 'stars';
+      if (!configTab.classList.contains('active') || panel.style.display === 'none' || saver === 'off') {
+        oledPrev.rafId = null;
+        return;
+      }
+
+      if (ts - oledPrev.lastTs >= 50) {
+        oledPrev.lastTs = ts;
+        drawOledFrame(saver, ts);
+      }
+      oledPrev.rafId = requestAnimationFrame(stepOledPreview);
+    }
+
+    function drawOledFrame(saver, ts) {
+      const canvas = document.getElementById('oled-preview');
+      const ctx = canvas.getContext('2d');
+      const bright = parseInt(document.getElementById('cfg-disp-bright').value, 10) || 200;
+      const alpha = Math.max(0.15, bright / 255);
+      const fg = 'rgba(235, 248, 255, ' + alpha.toFixed(2) + ')';
+
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, 128, 64);
+      ctx.fillStyle = fg;
+      ctx.strokeStyle = fg;
+      ctx.lineWidth = 1;
+
+      if (saver === 'stars') {
+        for (const s of oledPrev.stars) {
+          s.z -= 3.2;
+          if (s.z <= 2) { s.x = (Math.random() - 0.5) * 128; s.y = (Math.random() - 0.5) * 64; s.z = 120; }
+          const sx = Math.round(64 + (s.x * 56) / s.z);
+          const sy = Math.round(32 + (s.y * 56) / s.z);
+          if (sx < 0 || sx >= 128 || sy < 0 || sy >= 64) { s.x = (Math.random() - 0.5) * 128; s.y = (Math.random() - 0.5) * 64; s.z = 120; continue; }
+          const sz = s.z < 36 ? 2 : 1;
+          ctx.fillRect(sx, sy, sz, sz);
+        }
+      } else if (saver === 'radar') {
+        const cx = 64, cy = 32;
+        for (const r of [10, 20, 30]) { ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke(); }
+        ctx.fillRect(cx - 30, cy, 61, 1);
+        ctx.fillRect(cx, cy - 30, 1, 61);
+        oledPrev.radarAngle = (oledPrev.radarAngle + 0.14) % (Math.PI * 2);
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(Math.round(cx + Math.cos(oledPrev.radarAngle) * 30), Math.round(cy + Math.sin(oledPrev.radarAngle) * 30));
+        ctx.stroke();
+        for (const p of oledPrev.pings) {
+          let d = Math.abs(oledPrev.radarAngle - p.a);
+          if (d > Math.PI) d = Math.PI * 2 - d;
+          if (d < 0.18) p.i = 18;
+          else if (p.i > 0) { p.i--; if (p.i === 0) { p.a = Math.random() * Math.PI * 2; p.r = 8 + Math.random() * 20; } }
+          if (p.i > 0) {
+            const px = Math.round(cx + Math.cos(p.a) * p.r);
+            const py = Math.round(cy + Math.sin(p.a) * p.r);
+            const sz = p.i > 8 ? 3 : 1;
+            ctx.fillRect(px - (sz >> 1), py - (sz >> 1), sz, sz);
+          }
+        }
+      } else if (saver === 'bounce') {
+        oledPrev.bx += oledPrev.bvx; oledPrev.by += oledPrev.bvy;
+        if (oledPrev.bx <= 0) { oledPrev.bx = 0; oledPrev.bvx = -oledPrev.bvx; }
+        if (oledPrev.bx + 78 >= 127) { oledPrev.bx = 49; oledPrev.bvx = -oledPrev.bvx; }
+        if (oledPrev.by <= 0) { oledPrev.by = 0; oledPrev.bvy = -oledPrev.bvy; }
+        if (oledPrev.by + 20 >= 63) { oledPrev.by = 43; oledPrev.bvy = -oledPrev.bvy; }
+        ctx.font = '9px monospace';
+        ctx.fillText('CarinthiaMesh', Math.round(oledPrev.bx), Math.round(oledPrev.by) + 9);
+        const nowStr = new Date().toISOString().slice(11, 19) + ' UTC';
+        ctx.fillText(nowStr, Math.round(oledPrev.bx), Math.round(oledPrev.by) + 19);
+      } else if (saver === 'dotwave') {
+        oledPrev.wavePhase += 0.11;
+        const t = oledPrev.wavePhase;
+        const zStep = 0.58;
+        const zScroll = (t * 0.9) % zStep;
+        for (let zi = 0; zi < 18; zi++) {
+          const z = 1.45 + zi * zStep - zScroll;
+          if (z < 1.15) continue;
+          const worldZ = z + t * 0.9;
+          const maxX = z * 1.35 + 1.8;
+          const xStep = 0.44;
+          const halfCols = Math.floor(maxX / xStep) + 1;
+          const sz = z < 4.2 ? 2 : 1;
+          for (let xi = -halfCols; xi <= halfCols; xi++) {
+            const x = xi * xStep;
+            const wy = Math.sin(x * 0.65 + t * 1.15) * 0.65 +
+                       Math.cos(worldZ * 0.55 - t * 0.75) * 0.55 +
+                       Math.sin((x + worldZ) * 0.35 + t * 0.5) * 0.30;
+            const sx = Math.round(64 + (x * 74) / z);
+            const sy = Math.round(14 + ((2.45 - wy) * 48) / z);
+            if (sx < 0 || sx >= 128 || sy < 0 || sy >= 64) continue;
+            ctx.fillRect(sx, sy, sz, sz);
+          }
+        }
+      } else if (saver === 'terrain') {
+        oledPrev.wavePhase += 0.18;
+        const t = oledPrev.wavePhase;
+        const horizon = new Int8Array(128).fill(64);
+        const zStep = 0.60;
+        const zScroll = t % zStep;
+        for (let s = 0; s < 14; s++) {
+          const z = 1.25 + s * zStep - zScroll;
+          if (z < 1.0) continue;
+          const wz = z + t;
+          const invZ = 1 / z;
+          let prevX = -1, prevY = 64, prevVis = false;
+          ctx.beginPath();
+          for (let sx = 0; sx < 128; sx += 2) {
+            const wx = (sx - 64) * z * 0.022;
+            const ridge = Math.sin(wx * 0.95 + wz * 0.35) * 0.55 +
+                          Math.cos(wx * 0.45 - wz * 0.65) * 0.65 +
+                          Math.sin(wx * 1.9 + wz * 1.1) * 0.22 +
+                          Math.abs(wx) * 0.32;
+            let sy = Math.round(16 + ((2.4 - ridge) * 34) * invZ);
+            if (sy < 0) sy = 0;
+            if (sy > 63) sy = 63;
+            const vis = sy < horizon[sx];
+            if (vis) {
+              if (prevVis && prevX >= 0) { ctx.moveTo(prevX, prevY); ctx.lineTo(sx, sy); }
+              else { ctx.fillRect(sx, sy, 1, 1); }
+              horizon[sx] = sy;
+              if (sx + 1 < 128 && sy < horizon[sx + 1]) horizon[sx + 1] = sy;
+            }
+            prevX = sx; prevY = sy; prevVis = vis;
+          }
+          ctx.stroke();
+        }
+      } else if (saver === 'torus') {
+        if (!oledPrev.bayer4) oledPrev.bayer4 = [[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]];
+        if (!oledPrev.zbuf) oledPrev.zbuf = new Uint8Array(128 * 64);
+        oledPrev.zbuf.fill(0);
+        oledPrev.ax += 0.07; oledPrev.ay += 0.045;
+        const sinA = Math.sin(oledPrev.ax), cosA = Math.cos(oledPrev.ax);
+        const sinB = Math.sin(oledPrev.ay), cosB = Math.cos(oledPrev.ay);
+        const b4 = oledPrev.bayer4;
+        for (let th = 0; th < 6.28318; th += 0.14) {
+          const cosT = Math.cos(th), sinT = Math.sin(th), h = cosT + 2.0;
+          for (let ph = 0; ph < 6.28318; ph += 0.065) {
+            const sinP = Math.sin(ph), cosP = Math.cos(ph);
+            const D = 1 / (sinP * h * sinA + sinT * cosA + 5.0);
+            const t = sinP * h * cosA - sinT * sinA;
+            const x = Math.round(64 + 56 * D * (cosP * h * cosB - t * sinB));
+            const y = Math.round(32 + 52 * D * (cosP * h * sinB + t * cosB));
+            if (x < 0 || x >= 128 || y < 0 || y >= 64) continue;
+            const zVal = Math.min(255, Math.floor(D * 600));
+            const idx = y * 128 + x;
+            if (zVal > oledPrev.zbuf[idx]) {
+              oledPrev.zbuf[idx] = zVal;
+              const lum = ((sinT * sinA - sinP * cosT * cosA) * cosB - sinP * cosT * sinA - sinT * cosA - cosP * cosT * sinB);
+              if (Math.floor((lum + 0.35) * 10.5) > b4[y & 3][x & 3]) {
+                ctx.fillRect(x, y, 1, 1);
+              }
+            }
+          }
+        }
+      } else if (saver === 'plasma') {
+        if (!oledPrev.sinLut) {
+          oledPrev.sinLut = new Int8Array(256);
+          for (let i = 0; i < 256; i++) oledPrev.sinLut[i] = Math.round(Math.sin(i * Math.PI * 2 / 256) * 127);
+        }
+        if (!oledPrev.bayer4) oledPrev.bayer4 = [[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]];
+        oledPrev.wavePhase += 1;
+        const lut = oledPrev.sinLut, b4 = oledPrev.bayer4;
+        const driftX = Math.floor(oledPrev.wavePhase * 2.4) & 255;
+        const driftY = Math.floor(oledPrev.wavePhase * 0.85) & 255;
+        const driftDiag = Math.floor(oledPrev.wavePhase * 1.6) & 255;
+        for (let y = 0; y < 64; y++) {
+          const vy = lut[(y * 3 - driftY) & 255];
+          const bRow = b4[y & 3];
+          for (let x = 0; x < 128; x++) {
+            const v = lut[(x * 3 - driftX) & 255] +
+                      vy +
+                      lut[((x * 2 + y * 2) - driftDiag) & 255] +
+                      lut[((x * 4 - y * 2) - driftX) & 255];
+            if (v > 145) {
+              const level = Math.floor((v - 145) / 22);
+              if (level > bRow[x & 3]) ctx.fillRect(x, y, 1, 1);
+            }
+          }
+        }
+      } else if (saver === 'eyes') {
+        if (ts >= oledPrev.eyeNextLook) {
+          oledPrev.eyeTarget = [-12, 0, 12][Math.floor(Math.random() * 3)];
+          oledPrev.eyeNextLook = ts + 1800 + Math.random() * 2400;
+        }
+        oledPrev.eyeLook += (oledPrev.eyeTarget - oledPrev.eyeLook) * 0.25;
+        if (oledPrev.eyeBlink === 0 && ts >= oledPrev.eyeNextBlink) {
+          oledPrev.eyeBlink = 1;
+          oledPrev.eyeNextBlink = ts + 2500 + Math.random() * 3500;
+        }
+        let h = 26;
+        if (oledPrev.eyeBlink > 0) {
+          h = [18, 8, 2, 2, 10, 20][oledPrev.eyeBlink - 1];
+          oledPrev.eyeBlink = oledPrev.eyeBlink >= 6 ? 0 : oledPrev.eyeBlink + 1;
+        }
+        const lx = Math.round(24 + oledPrev.eyeLook), rx = Math.round(76 + oledPrev.eyeLook), ty = Math.round(32 - h / 2);
+        const drawR = (x, y, w, hh) => { ctx.fillRect(x + 2, y, w - 4, hh); ctx.fillRect(x, y + 2, w, Math.max(1, hh - 4)); };
+        drawR(lx, ty, 28, h); drawR(rx, ty, 28, h);
+        if (h >= 16) {
+          const gx = Math.round(oledPrev.eyeLook * 0.25);
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(lx + 16 + gx, ty + 5, 4, 4);
+          ctx.fillRect(rx + 16 + gx, ty + 5, 4, 4);
+        }
+      } else if (saver === 'matrix') {
+        for (let i = 0; i < oledPrev.matrix.length; i++) {
+          const c = oledPrev.matrix[i];
+          c.y += c.sp;
+          if (c.y - c.len > 66) { c.y = -4 - Math.random() * 20; c.sp = 1.6 + Math.random() * 2.4; c.len = 10 + Math.floor(Math.random() * 18); }
+          const x = i * 8 + 2, hy = Math.round(c.y);
+          if (hy >= 0 && hy < 62) ctx.fillRect(x, hy, 3, 3);
+          for (let dy = 4; dy < c.len; dy += 3) {
+            const py = hy - dy;
+            if (py < 0 || py >= 64) continue;
+            if (dy < c.len / 2) ctx.fillRect(x + ((py + i) & 1), py, 2, 2);
+            else if (((py + i) & 1) === 0) ctx.fillRect(x + 1, py, 1, 1);
+          }
+        }
+      } else if (saver === 'cube') {
+        const V = [[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]];
+        const E = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
+        oledPrev.ax += 0.055; oledPrev.ay += 0.075; oledPrev.az += 0.03;
+        const sx = Math.sin(oledPrev.ax), cx = Math.cos(oledPrev.ax);
+        const sy = Math.sin(oledPrev.ay), cy = Math.cos(oledPrev.ay);
+        const sz = Math.sin(oledPrev.az), cz = Math.cos(oledPrev.az);
+        const P = V.map(([x, y, z]) => {
+          const y1 = y * cx - z * sx, z1 = y * sx + z * cx;
+          const x2 = x * cy + z1 * sy, z2 = -x * sy + z1 * cy;
+          const x3 = x2 * cz - y1 * sz, y3 = x2 * sz + y1 * cz;
+          const sc = 56 / (3.4 + z2);
+          return [Math.round(64 + x3 * sc), Math.round(32 + y3 * sc)];
+        });
+        ctx.beginPath();
+        for (const [a, b] of E) { ctx.moveTo(P[a][0], P[a][1]); ctx.lineTo(P[b][0], P[b][1]); }
+        ctx.stroke();
+      } else if (saver === 'life') {
+        const W = 64, H = 32, g = oledPrev.life, nx = oledPrev.lifeNext;
+        let alive = 0;
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++) {
+            const cur = g[y * W + x];
+            if (cur) { ctx.fillRect(x * 2, y * 2, 2, 2); alive++; }
+            let n = 0;
+            for (let dy = -1; dy <= 1; dy++) {
+              const yy = (y + dy + H) % H;
+              for (let dx = -1; dx <= 1; dx++) {
+                if (dx === 0 && dy === 0) continue;
+                n += g[yy * W + ((x + dx + W) % W)];
+              }
+            }
+            nx[y * W + x] = cur ? ((n === 2 || n === 3) ? 1 : 0) : (n === 3 ? 1 : 0);
+          }
+        }
+        g.set(nx);
+        oledPrev.lifeGen++;
+        if (oledPrev.lifeGen >= 250 || alive < 6) seedOledLife();
       }
     }
 

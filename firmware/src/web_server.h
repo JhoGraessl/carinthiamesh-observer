@@ -7,11 +7,22 @@
 #include "config_manager.h"
 #include "lora_handler.h"
 
+struct BrokerStatusInfo {
+    String name;
+    String host;
+    uint16_t port = 1883;
+    String transport;
+    bool enabled = false;
+    bool connected = false;
+};
+
 struct SystemStatusProvider {
     std::function<bool()> isApMode;
     std::function<bool()> isMqttConnected;
+    std::function<std::vector<BrokerStatusInfo>()> getBrokerStatuses;
     std::function<bool()> isNtpSynced;
     std::function<void()> requestReboot;
+    std::function<void()> onConfigSaved;
 };
 
 class ObserverWebServer {

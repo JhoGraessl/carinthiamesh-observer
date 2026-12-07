@@ -51,10 +51,10 @@ bool ConfigManager::load() {
 
     bool ok = fromJson(content);
     if (ok) {
-        Serial.printf("[CONFIG] Konfiguration geladen: Node=%s, IATA=%s, Transport=%s, Repeaters=%u\n",
+        Serial.printf("[CONFIG] Konfiguration geladen: Node=%s, IATA=%s, Brokers=%u, Repeaters=%u\n",
                       _config.nodeName.c_str(),
                       _config.iata.c_str(),
-                      _config.mqttTransport.c_str(),
+                      static_cast<unsigned>(_config.mqttBrokers.size()),
                       static_cast<unsigned>(_config.repeaters.size()));
     }
     return ok;
@@ -110,7 +110,12 @@ bool ConfigManager::hasValidWifi() const {
 }
 
 bool ConfigManager::hasValidMqtt() const {
-    return !_config.mqttHost.isEmpty() && _config.mqttPort > 0;
+    for (const auto& b : _config.mqttBrokers) {
+        if (b.enabled && !b.host.isEmpty() && b.port > 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 ObserverConfig& ConfigManager::getConfig() {
@@ -185,6 +190,18 @@ String ConfigManager::normalizeWsPath(const String& raw) {
     return p;
 }
 
+String ConfigManager::normalizeScreensaver(const String& raw) {
+    String s = raw;
+    s.trim();
+    s.toLowerCase();
+    if (s == "dotwave" || s == "terrain" || s == "torus" || s == "plasma" ||
+        s == "eyes" || s == "matrix" || s == "life" ||
+        s == "stars" || s == "radar" || s == "bounce" || s == "off") {
+        return s;
+    }
+    return "dotwave";
+}
+
 String ConfigManager::bytesToHex(const uint8_t* data, size_t len) {
     static constexpr char HEX_CHARS[] = "0123456789ABCDEF";
     String out;
@@ -203,6 +220,17 @@ String ConfigManager::toJson(bool includePrivateKey) const {
     doc["iata"] = _config.iata;
     doc["public_key"] = _config.publicKey;
     doc["corescope_url"] = _config.corescopeUrl;
+    doc["display_autorotate"] = _config.displayAutorotate;
+    doc["display_idle_timeout_s"] = _config.displayIdleTimeoutS;
+    doc["display_screensaver"] = _config.displayScreensaver;
+    doc["display_brightness"] = _config.displayBrightness;
+    doc["display_flip"] = _config.displayFlip;
+    doc["led_enabled"] = _config.ledEnabled;
+
+    doc["status_topic"] = _config.statusTopic;
+    doc["packets_topic"] = _config.packetsTopic;
+    doc["health_topic"] = _config.healthTopic;
+
     if (includePrivateKey) {
         doc["private_key"] = _config.privateKey;
     }
@@ -211,18 +239,23 @@ String ConfigManager::toJson(bool includePrivateKey) const {
     wifi["ssid"] = _config.wifiSsid;
     wifi["password"] = _config.wifiPass;
 
-    JsonObject mqtt = doc["mqtt"].to<JsonObject>();
-    mqtt["host"] = _config.mqttHost;
-    mqtt["port"] = _config.mqttPort;
-    mqtt["transport"] = _config.mqttTransport;
-    mqtt["ws_path"] = _config.mqttWsPath;
-    mqtt["keepalive"] = _config.mqttKeepalive;
-    mqtt["skip_cert_verify"] = _config.mqttSkipCertVerify;
-    mqtt["user"] = _config.mqttUser;
-    mqtt["password"] = _config.mqttPass;
-    mqtt["status_topic"] = _config.statusTopic;
-    mqtt["packets_topic"] = _config.packetsTopic;
-    mqtt["health_topic"] = _config.healthTopic;
+    JsonArray brokers = doc["mqtt_brokers"].to<JsonArray>();
+    for (const auto& b : _config.mqttBrokers) {
+        JsonObject bo = brokers.add<JsonObject>();
+        bo["enabled"] = b.enabled;
+        bo["name"] = b.name;
+        bo["host"] = b.host;
+        bo["port"] = b.port;
+        bo["transport"] = b.transport;
+        bo["ws_path"] = b.wsPath;
+        bo["keepalive"] = b.keepalive;
+        bo["skip_cert_verify"] = b.skipCertVerify;
+        bo["user"] = b.user;
+        bo["pass"] = b.pass;
+        bo["pub_packets"] = b.pubPackets;
+        bo["pub_status"] = b.pubStatus;
+        bo["pub_health"] = b.pubHealth;
+    }
 
     JsonArray repeaters = doc["repeaters"].to<JsonArray>();
     for (const auto& rep : _config.repeaters) {
@@ -275,6 +308,20 @@ bool ConfigManager::fromJson(const String& jsonStr) {
         parsed.corescopeUrl = "https://map.carinthiamesh.com";
     }
 
+    parsed.displayAutorotate = doc["display_autorotate"] | _config.displayAutorotate;
+    parsed.displayIdleTimeoutS = doc["display_idle_timeout_s"] | _config.displayIdleTimeoutS;
+    if (!doc["display_screensaver"].isNull()) {
+        parsed.displayScreensaver = normalizeScreensaver(doc["display_screensaver"] | "dotwave");
+    } else {
+        parsed.displayScreensaver = _config.displayScreensaver;
+    }
+    int rawBright = doc["display_brightness"] | static_cast<int>(_config.displayBrightness);
+    if (rawBright < 1) rawBright = 1;
+    if (rawBright > 255) rawBright = 255;
+    parsed.displayBrightness = static_cast<uint8_t>(rawBright);
+    parsed.displayFlip = doc["display_flip"] | _config.displayFlip;
+    parsed.ledEnabled = doc["led_enabled"] | _config.ledEnabled;
+
     // Bestehendes Keypair beibehalten, wenn im API-Payload kein private_key mitgesendet wurde
     String incomingPriv = doc["private_key"] | "";
     incomingPriv.trim();
@@ -301,40 +348,84 @@ bool ConfigManager::fromJson(const String& jsonStr) {
         parsed.wifiPass = wifi["password"] | "";
     }
 
-    JsonObjectConst mqtt = doc["mqtt"];
-    if (!mqtt.isNull()) {
-        parsed.mqttHost = mqtt["host"] | "";
-        parsed.mqttHost.trim();
-        parsed.mqttPort = mqtt["port"] | 1883;
-        parsed.mqttTransport = normalizeTransport(mqtt["transport"] | "tcp");
-        parsed.mqttWsPath = normalizeWsPath(mqtt["ws_path"] | "/");
-        parsed.mqttKeepalive = mqtt["keepalive"] | 60;
-        if (parsed.mqttKeepalive < 5) {
-            parsed.mqttKeepalive = 60;
-        }
-        parsed.mqttSkipCertVerify = mqtt["skip_cert_verify"] | true;
-        parsed.mqttUser = mqtt["user"] | "";
-        parsed.mqttPass = mqtt["password"] | "";
+    // Topic-Templates (Top-Level oder Fallback aus altem mqtt-Objekt)
+    JsonObjectConst legacyMqtt = doc["mqtt"];
+    parsed.statusTopic = doc["status_topic"] | (legacyMqtt["status_topic"] | "meshcore/{IATA}/{PUBLIC_KEY}/status");
+    parsed.statusTopic.trim();
+    if (parsed.statusTopic.isEmpty()) {
+        parsed.statusTopic = "meshcore/{IATA}/{PUBLIC_KEY}/status";
+    }
 
-        parsed.statusTopic = mqtt["status_topic"] | "meshcore/{IATA}/{PUBLIC_KEY}/status";
-        parsed.statusTopic.trim();
-        if (parsed.statusTopic.isEmpty()) {
-            parsed.statusTopic = "meshcore/{IATA}/{PUBLIC_KEY}/status";
-        }
+    parsed.packetsTopic = doc["packets_topic"] | (legacyMqtt["packets_topic"] | "meshcore/{IATA}/{PUBLIC_KEY}/packets");
+    parsed.packetsTopic.trim();
+    if (parsed.packetsTopic.isEmpty()) {
+        parsed.packetsTopic = "meshcore/{IATA}/{PUBLIC_KEY}/packets";
+    }
 
-        parsed.packetsTopic = mqtt["packets_topic"] | "meshcore/{IATA}/{PUBLIC_KEY}/packets";
-        parsed.packetsTopic.trim();
-        if (parsed.packetsTopic.isEmpty()) {
-            parsed.packetsTopic = "meshcore/{IATA}/{PUBLIC_KEY}/packets";
-        }
+    parsed.healthTopic = doc["health_topic"] | (legacyMqtt["health_topic"] | "carinthiamesh/health");
+    parsed.healthTopic.trim();
+    while (parsed.healthTopic.endsWith("/") && parsed.healthTopic.length() > 1) {
+        parsed.healthTopic.remove(parsed.healthTopic.length() - 1);
+    }
+    if (parsed.healthTopic.isEmpty()) {
+        parsed.healthTopic = "carinthiamesh/health";
+    }
 
-        parsed.healthTopic = mqtt["health_topic"] | "carinthiamesh/health";
-        parsed.healthTopic.trim();
-        while (parsed.healthTopic.endsWith("/") && parsed.healthTopic.length() > 1) {
-            parsed.healthTopic.remove(parsed.healthTopic.length() - 1);
+    // Multi-MQTT Broker Array (max. MAX_MQTT_BROKERS)
+    JsonArrayConst brokersArr = doc["mqtt_brokers"];
+    if (!brokersArr.isNull()) {
+        for (JsonObjectConst bo : brokersArr) {
+            if (parsed.mqttBrokers.size() >= MAX_MQTT_BROKERS) {
+                break;
+            }
+            MqttBrokerConfig b;
+            b.enabled = bo["enabled"] | true;
+            b.name = bo["name"] | "";
+            b.name.trim();
+            if (b.name.isEmpty()) {
+                b.name = "Broker-" + String(parsed.mqttBrokers.size() + 1);
+            }
+            b.host = bo["host"] | "";
+            b.host.trim();
+            b.port = bo["port"] | 1883;
+            b.transport = normalizeTransport(bo["transport"] | "tcp");
+            b.wsPath = normalizeWsPath(bo["ws_path"] | "/");
+            b.keepalive = bo["keepalive"] | 60;
+            if (b.keepalive < 5) b.keepalive = 60;
+            b.skipCertVerify = bo["skip_cert_verify"] | true;
+            b.user = bo["user"] | "";
+            b.pass = bo["pass"] | (bo["password"] | "");
+            b.pubPackets = bo["pub_packets"] | true;
+            b.pubStatus = bo["pub_status"] | true;
+            b.pubHealth = bo["pub_health"] | true;
+
+            if (!b.host.isEmpty()) {
+                parsed.mqttBrokers.push_back(std::move(b));
+            }
         }
-        if (parsed.healthTopic.isEmpty()) {
-            parsed.healthTopic = "carinthiamesh/health";
+    } else {
+        // Automatische Migration aus altem Single-Broker-Format (mqtt.* oder mqtt_host)
+        String legacyHost = !legacyMqtt.isNull() ? String(legacyMqtt["host"] | "") : String(doc["mqtt_host"] | "");
+        legacyHost.trim();
+        if (!legacyHost.isEmpty()) {
+            MqttBrokerConfig migrated;
+            migrated.enabled = true;
+            migrated.name = "CoreScope";
+            migrated.host = legacyHost;
+            migrated.port = !legacyMqtt.isNull() ? (legacyMqtt["port"] | 1883) : (doc["mqtt_port"] | 1883);
+            migrated.transport = normalizeTransport(!legacyMqtt.isNull() ? (legacyMqtt["transport"] | "tcp") : (doc["mqtt_transport"] | "tcp"));
+            migrated.wsPath = normalizeWsPath(!legacyMqtt.isNull() ? (legacyMqtt["ws_path"] | "/") : (doc["mqtt_ws_path"] | "/"));
+            migrated.keepalive = !legacyMqtt.isNull() ? (legacyMqtt["keepalive"] | 60) : (doc["mqtt_keepalive"] | 60);
+            if (migrated.keepalive < 5) migrated.keepalive = 60;
+            migrated.skipCertVerify = !legacyMqtt.isNull() ? (legacyMqtt["skip_cert_verify"] | true) : true;
+            migrated.user = !legacyMqtt.isNull() ? (legacyMqtt["user"] | "") : (doc["mqtt_user"] | "");
+            migrated.pass = !legacyMqtt.isNull() ? (legacyMqtt["password"] | "") : (doc["mqtt_pass"] | "");
+            migrated.pubPackets = true;
+            migrated.pubStatus = true;
+            migrated.pubHealth = true;
+            parsed.mqttBrokers.push_back(std::move(migrated));
+            Serial.printf("[CONFIG] Single-MQTT automatisch nach mqtt_brokers[0] migriert (%s:%u).\n",
+                          legacyHost.c_str(), parsed.mqttBrokers[0].port);
         }
     }
 

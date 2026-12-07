@@ -9,6 +9,8 @@
 namespace {
 constexpr size_t MAX_LORA_PACKET_BYTES = 256;
 constexpr unsigned long INTER_REPEATER_DELAY_MS = 2000UL;
+constexpr unsigned long NOISE_SAMPLE_INTERVAL_MS = 10000UL;
+constexpr unsigned long BATT_SAMPLE_INTERVAL_MS = 30000UL;
 }
 
 #ifndef MOCK_LORA
@@ -30,6 +32,8 @@ LoraHandler::~LoraHandler() {
 }
 
 bool LoraHandler::begin() {
+    ledInit();
+    sampleObserverBattery(millis());
 #ifdef MOCK_LORA
     Serial.println("[LORA] MOCK_LORA aktiv - Funkhardware wird simuliert.");
     Serial.printf("[LORA] Simulierte Frequenz: %.3f MHz (BW %.1f kHz, SF %u, CR %u)\n",
@@ -37,7 +41,7 @@ bool LoraHandler::begin() {
     _radioReady = true;
     return true;
 #else
-    Serial.println("[LORA] Initialisiere Wio-SX1262...");
+    Serial.printf("[LORA] Initialisiere SX1262 (%s)...\n", HARDWARE_MODEL);
 
     SPI.begin(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_CS);
 
@@ -67,7 +71,9 @@ bool LoraHandler::begin() {
         Serial.printf("[LORA] WARNUNG: setDio2AsRfSwitch() Code: %d\n", state);
     }
 
+#if LORA_HAS_RF_SW_PIN
     _radio->setRfSwitchPins(LORA_RF_SW, RADIOLIB_NC);
+#endif
     _radio->setCRC(true);
     _radio->setPacketReceivedAction(onDio1Interrupt);
 
@@ -146,6 +152,24 @@ const RepeaterCacheEntry* LoraHandler::getRepeaterCache(const String& pubkey) co
     return &it->second;
 }
 
+size_t LoraHandler::getEnabledRepeaterCount() const {
+    size_t count = 0;
+    for (const auto& rep : _configManager.getConfig().repeaters) {
+        if (rep.enabled) count++;
+    }
+    return count;
+}
+
+size_t LoraHandler::getOnlineRepeaterCount() const {
+    size_t count = 0;
+    for (const auto& rep : _configManager.getConfig().repeaters) {
+        if (!rep.enabled) continue;
+        const RepeaterCacheEntry* c = getRepeaterCache(rep.pubkey);
+        if (c && c->hasResult && c->online) count++;
+    }
+    return count;
+}
+
 HealthTriggerResult LoraHandler::triggerSingleRepeaterCheck(const String& pubkey) {
     if (_checkInProgress) {
         return HealthTriggerResult::ALREADY_BUSY;
@@ -187,6 +211,11 @@ HealthTriggerResult LoraHandler::triggerSingleRepeaterCheck(const String& pubkey
 
 void LoraHandler::loop() {
     const unsigned long now = millis();
+
+    // 0. Nicht-blockierende Status-LED & Observer-Telemetrie aktualisieren
+    ledLoop(now);
+    sampleNoiseFloor(now);
+    sampleObserverBattery(now);
 
     // 1. Eingehende LoRa-Pakete (Observer RX -> packets_topic + evtl. Health-Response)
     processIncomingPackets();
@@ -230,6 +259,7 @@ void LoraHandler::processIncomingPackets() {
 
     int state = _radio->readData(buffer, len);
     if (state == RADIOLIB_ERR_NONE) {
+        ledPulse(50);  // Kurzer 50ms RX-Flash
         float rssi = _radio->getRSSI();
         float snr = _radio->getSNR();
         _packetsReceived++;
@@ -725,6 +755,9 @@ void LoraHandler::processHealthStateMachine(unsigned long now) {
                 entry.lastOwnerInfo = _activeResult.ownerInfo;
             }
 
+            _lastCompletedResult = _activeResult;
+            _hasLastCompletedResult = true;
+
             publishRepeaterHealth(_activeResult);
 
             _currentQueueIndex++;
@@ -867,6 +900,7 @@ bool LoraHandler::sendMeshCoreRequest(uint8_t reqType, const uint8_t* extraData,
 }
 
 bool LoraHandler::transmitRawPacket(const uint8_t* packet, size_t len) {
+    ledPulse(120);  // 120ms TX-Puls zur Unterscheidung von RX
 #ifdef MOCK_LORA
     (void)packet;
     (void)len;
@@ -988,7 +1022,7 @@ void LoraHandler::publishReceivedPacket(const uint8_t* data, size_t len, float r
     String payload;
     serializeJson(doc, payload);
 
-    bool ok = _publishFn(topic, payload, false);
+    bool ok = _publishFn(MqttMsgKind::PACKET, topic, payload, false);
     Serial.printf("[MQTT] Packet RX %s (%uB, RSSI=%.1f, SNR=%.1f) -> %s\n",
                   topic.c_str(), static_cast<unsigned>(len), rssi, snr, ok ? "OK" : "FEHLER");
 }
@@ -1010,6 +1044,7 @@ void LoraHandler::publishRepeaterHealth(const RepeaterHealthResult& result) {
     doc["pubkey"] = result.repeaterPubkey;
     doc["name"] = result.repeaterName;
     doc["observer_id"] = cfg.publicKey;
+    doc["observer_name"] = cfg.nodeName.isEmpty() ? String(BOARD_SLUG) : cfg.nodeName;
     doc["timestamp"] = formatIso8601Utc(result.timestamp);
     doc["online"] = result.online;
     doc["rtt_ms"] = result.rttMs;
@@ -1060,7 +1095,7 @@ void LoraHandler::publishRepeaterHealth(const RepeaterHealthResult& result) {
     String payload;
     serializeJson(doc, payload);
 
-    bool ok = _publishFn(topic, payload, true);
+    bool ok = _publishFn(MqttMsgKind::HEALTH, topic, payload, true);
     Serial.printf("[MQTT] Health (retain=1) %s -> %s (%s)\n",
                   topic.c_str(), ok ? "OK" : "FEHLER", payload.c_str());
     EventLog::instance().logf("MQTT", ok ? "ok" : "error", "Health %s (%s) -> %s",
@@ -1086,15 +1121,21 @@ void LoraHandler::publishHeartbeatNow() {
     doc["origin"] = cfg.nodeName;
     doc["origin_id"] = cfg.publicKey;
     doc["timestamp"] = formatIso8601Utc(time(nullptr));
-    doc["model"] = HARDWARE_MODEL;
+    doc["model"] = BOARD_NAME;
     doc["firmware_version"] = FIRMWARE_VERSION;
     doc["client_version"] = CLIENT_VERSION;
     doc["radio"] = radioBuf;
+    if (_hasNoiseFloor) {
+        doc["noise_floor"] = roundf(_noiseFloorDbm * 10.0f) / 10.0f;
+    }
+    if (_observerBattMv > 0) {
+        doc["battery_mv"] = _observerBattMv;
+    }
 
     String payload;
     serializeJson(doc, payload);
 
-    bool ok = _publishFn(topic, payload, true);
+    bool ok = _publishFn(MqttMsgKind::STATUS, topic, payload, true);
     if (ok) {
         _lastHeartbeatMs = millis();
         _initialHeartbeatSent = true;
@@ -1164,4 +1205,139 @@ String LoraHandler::formatIso8601Utc(time_t epoch) {
     char buf[24];
     strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tmUtc);
     return String(buf);
+}
+
+void LoraHandler::ledInit() {
+#ifdef LED_PIN
+    pinMode(LED_PIN, OUTPUT);
+    ledSetRaw(false);
+#endif
+}
+
+void LoraHandler::ledSetRaw(bool on) {
+#ifdef LED_PIN
+#if LED_ACTIVE_LOW
+    digitalWrite(LED_PIN, on ? LOW : HIGH);
+#else
+    digitalWrite(LED_PIN, on ? HIGH : LOW);
+#endif
+#else
+    (void)on;
+#endif
+}
+
+void LoraHandler::ledPulse(uint16_t durationMs) {
+#ifdef LED_PIN
+    if (!_configManager.getConfig().ledEnabled || durationMs == 0) {
+        return;
+    }
+    const unsigned long now = millis();
+    const unsigned long targetOff = now + durationMs;
+    if (!_ledActive || static_cast<long>(targetOff - _ledOffAtMs) > 0) {
+        _ledOffAtMs = targetOff;
+    }
+    _ledActive = true;
+    ledSetRaw(true);
+#else
+    (void)durationMs;
+#endif
+}
+
+void LoraHandler::ledLoop(unsigned long now) {
+#ifdef LED_PIN
+    if (_ledActive) {
+        if (!_configManager.getConfig().ledEnabled || static_cast<long>(now - _ledOffAtMs) >= 0) {
+            _ledActive = false;
+            ledSetRaw(false);
+        }
+    }
+#else
+    (void)now;
+#endif
+}
+
+void LoraHandler::sampleNoiseFloor(unsigned long now) {
+    if (!_radioReady) {
+        return;
+    }
+    if (_lastNoiseSampleMs != 0 && (now - _lastNoiseSampleMs) < NOISE_SAMPLE_INTERVAL_MS) {
+        return;
+    }
+    if (_checkInProgress) {
+        return;
+    }
+#ifdef MOCK_LORA
+    _lastNoiseSampleMs = now;
+    const float sample = -114.5f + static_cast<float>(random(-20, 21)) / 10.0f;
+    _noiseFloorDbm = _hasNoiseFloor ? (_noiseFloorDbm * 0.7f + sample * 0.3f) : sample;
+    _hasNoiseFloor = true;
+#else
+    if (_rxInterruptFlag || !_radio) {
+        return;
+    }
+    _lastNoiseSampleMs = now;
+    const float sample = _radio->getRSSI(false);
+    if (sample < -20.0f && sample > -150.0f) {
+        _noiseFloorDbm = _hasNoiseFloor ? (_noiseFloorDbm * 0.7f + sample * 0.3f) : sample;
+        _hasNoiseFloor = true;
+    }
+#endif
+}
+
+uint16_t LoraHandler::readBatteryAdcAvg(bool ctrlHigh) const {
+#if HAS_BATT_ADC
+    pinMode(BATT_ADC_CTRL, OUTPUT);
+    digitalWrite(BATT_ADC_CTRL, ctrlHigh ? HIGH : LOW);
+    delay(5);
+
+    analogReadResolution(12);
+    analogSetPinAttenuation(BATT_ADC_PIN, ADC_11db);
+
+    uint32_t sumMv = 0;
+    for (int i = 0; i < 8; ++i) {
+        sumMv += analogReadMilliVolts(BATT_ADC_PIN);
+    }
+
+    // Ctrl wieder abschalten (High-Z), um keinen Ruhestrom ueber den Teiler zu ziehen
+    pinMode(BATT_ADC_CTRL, INPUT);
+
+    const float avgPinMv = static_cast<float>(sumMv) / 8.0f;
+    return static_cast<uint16_t>(lroundf(avgPinMv * BATT_DIVIDER));
+#else
+    (void)ctrlHigh;
+    return 0;
+#endif
+}
+
+void LoraHandler::sampleObserverBattery(unsigned long now) {
+#if HAS_BATT_ADC
+    if (_lastBattSampleMs != 0 && (now - _lastBattSampleMs) < BATT_SAMPLE_INTERVAL_MS) {
+        return;
+    }
+    _lastBattSampleMs = now;
+
+    if (!_battCtrlPolarKnown) {
+        // Heltec V3.0 / V3.1 nutzt LOW zum Aktivieren; Fallback auf HIGH fuer V3.2
+        uint16_t mvLow = readBatteryAdcAvg(false);
+        if (mvLow >= 500) {
+            _observerBattMv = mvLow;
+            _battCtrlActiveHigh = false;
+            _battCtrlPolarKnown = true;
+        } else {
+            uint16_t mvHigh = readBatteryAdcAvg(true);
+            if (mvHigh >= 500) {
+                _observerBattMv = mvHigh;
+                _battCtrlActiveHigh = true;
+                _battCtrlPolarKnown = true;
+            } else {
+                _observerBattMv = max(mvLow, mvHigh);
+            }
+        }
+    } else {
+        _observerBattMv = readBatteryAdcAvg(_battCtrlActiveHigh);
+    }
+#else
+    (void)now;
+    _observerBattMv = 0;
+#endif
 }

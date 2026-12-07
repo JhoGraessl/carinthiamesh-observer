@@ -1,0 +1,1082 @@
+#include "display_manager.h"
+
+#if HAS_DISPLAY
+
+#include <Wire.h>
+#include <cmath>
+
+namespace {
+constexpr unsigned long PAGE_ROTATE_INTERVAL_MS = 10000UL;
+constexpr unsigned long RENDER_INTERVAL_MS = 1000UL;
+constexpr unsigned long SAVER_FRAME_INTERVAL_MS = 50UL;  // ~20 FPS
+constexpr unsigned long MENU_TIMEOUT_MS = 15000UL;
+constexpr unsigned long BTN_DEBOUNCE_MS = 50UL;
+constexpr unsigned long SHORT_PRESS_MAX_MS = 700UL;
+constexpr unsigned long LONG_PRESS_MIN_MS = 800UL;
+constexpr uint8_t TOTAL_PAGES = 3;
+constexpr uint8_t MENU_ITEMS = 7;
+}  // namespace
+
+void DisplayManager::begin(ConfigManager* configManager) {
+    _configManager = configManager;
+
+    // 1. Vext einschalten (Active LOW am Heltec V3) + Stabilisierungszeit
+    pinMode(VEXT_PIN, OUTPUT);
+    digitalWrite(VEXT_PIN, LOW);
+    delay(100);
+
+    // 2. Manueller Hardware-Reset-Puls auf OLED_RST
+    pinMode(OLED_RST, OUTPUT);
+    digitalWrite(OLED_RST, LOW);
+    delay(20);
+    digitalWrite(OLED_RST, HIGH);
+    delay(50);
+
+    // 3. I2C explizit auf OLED_SDA (17) / OLED_SCL (18) initialisieren
+    Wire.begin(OLED_SDA, OLED_SCL);
+    Wire.setClock(400000);
+
+    // 4. Kurzer I2C-Diagnose-Scan fuer 0x3C und 0x3D
+    uint8_t detectedAddr = OLED_ADDR;
+    Wire.beginTransmission(0x3C);
+    bool found3C = (Wire.endTransmission() == 0);
+    Wire.beginTransmission(0x3D);
+    bool found3D = (Wire.endTransmission() == 0);
+
+    if (found3C) {
+        detectedAddr = 0x3C;
+        Serial.println("[OLED] I2C-Geraet gefunden an Adresse 0x3C.");
+    } else if (found3D) {
+        detectedAddr = 0x3D;
+        Serial.println("[OLED] I2C-Geraet gefunden an Adresse 0x3D.");
+    } else {
+        Serial.printf("[OLED] WARNUNG: Kein I2C-Geraet an 0x3C/0x3D gefunden (SDA=%d, SCL=%d, VEXT=%d, RST=%d).\n",
+                      OLED_SDA, OLED_SCL, VEXT_PIN, OLED_RST);
+    }
+
+    // 5. U8g2 mit U8X8_PIN_NONE initialisieren (Reset & Wire.begin bereits manuell erfolgt)
+    _u8g2 = new U8G2_SSD1306_128X64_NONAME_F_HW_I2C(U8G2_R0, U8X8_PIN_NONE);
+    _u8g2->setI2CAddress(detectedAddr << 1);
+    _u8g2->begin();
+    _u8g2->setPowerSave(0);
+    _u8g2->setContrast(200);
+    _u8g2->setFontMode(1);
+    _u8g2->setDrawColor(1);
+
+#if HAS_USER_BTN
+    pinMode(BTN_PIN, INPUT_PULLUP);
+    _lastBtnReading = (digitalRead(BTN_PIN) == HIGH);
+    _btnStableState = _lastBtnReading;
+#endif
+
+    initStars();
+    initRadar();
+    initMatrix();
+    seedLife();
+
+    _initialized = true;
+    _mode = Mode::NORMAL;
+    _powerSaveActive = false;
+    _lastActivityMs = millis();
+    _lastPageSwitchMs = _lastActivityMs;
+    _lastRenderMs = 0;
+
+    if (_configManager) {
+        applyConfig(_configManager->getConfig());
+    }
+
+    showBootStatus("CarinthiaMesh", BOARD_NAME);
+    Serial.printf("[OLED] SSD1306 128x64 initialisiert (addr=0x%02X).\n", detectedAddr);
+}
+
+void DisplayManager::setCallbacks(const DisplayCallbacks& callbacks) {
+    _callbacks = callbacks;
+}
+
+void DisplayManager::applyConfig(const ObserverConfig& cfg) {
+    if (!_initialized || !_u8g2) {
+        return;
+    }
+
+    _u8g2->setFlipMode(cfg.displayFlip ? 1 : 0);
+    _u8g2->setContrast(cfg.displayBrightness);
+
+    const unsigned long now = millis();
+    if (_mode == Mode::SCREENSAVER && cfg.displayScreensaver == "off") {
+        _u8g2->setPowerSave(1);
+        _powerSaveActive = true;
+    } else if (_powerSaveActive) {
+        _u8g2->setPowerSave(0);
+        _powerSaveActive = false;
+    }
+
+    if (_mode == Mode::SCREENSAVER && cfg.displayIdleTimeoutS == 0) {
+        wakeFromScreensaver(now);
+    }
+
+    _lastRenderMs = 0;
+}
+
+void DisplayManager::showBootStatus(const char* line1, const char* line2) {
+    if (!_initialized || !_u8g2) {
+        return;
+    }
+    _u8g2->clearBuffer();
+    _u8g2->setFont(u8g2_font_7x13B_tf);
+    _u8g2->drawStr(0, 20, line1 ? line1 : "CarinthiaMesh");
+    _u8g2->drawHLine(0, 26, 128);
+    _u8g2->setFont(u8g2_font_6x10_tf);
+    _u8g2->drawStr(0, 42, line2 ? truncateStr(String(line2), 21).c_str() : "Booting...");
+    _u8g2->drawStr(0, 58, FIRMWARE_VERSION);
+    _u8g2->sendBuffer();
+}
+
+void DisplayManager::loop(const DisplaySnapshot& data) {
+    if (!_initialized || !_u8g2) {
+        return;
+    }
+
+    const unsigned long now = millis();
+
+    // LoRa-RX-Aufzucken fuer Roboter-Augen erkennen
+    if (data.rxPackets != _lastSeenRxPackets) {
+        if (_lastSeenRxPackets != 0) {
+            _eyeTwitchFrames = 6;
+        }
+        _lastSeenRxPackets = data.rxPackets;
+    }
+
+#if HAS_USER_BTN
+    handleButton(now, data);
+#endif
+
+    const ObserverConfig* cfg = _configManager ? &_configManager->getConfig() : nullptr;
+    const bool autorotate = cfg ? cfg->displayAutorotate : false;
+    const uint16_t idleTimeoutS = cfg ? cfg->displayIdleTimeoutS : 60;
+
+    if (_mode == Mode::MENU) {
+        if (now - _lastActivityMs >= MENU_TIMEOUT_MS) {
+            _mode = Mode::NORMAL;
+            _lastRenderMs = 0;
+        } else if (_lastRenderMs == 0 || (now - _lastRenderMs >= RENDER_INTERVAL_MS)) {
+            _lastRenderMs = now;
+            renderMenu();
+        }
+        return;
+    }
+
+    if (_mode == Mode::SCREENSAVER) {
+        if (data.apMode) {
+            wakeFromScreensaver(now);
+        } else {
+            if (now - _lastFrameMs >= SAVER_FRAME_INTERVAL_MS) {
+                _lastFrameMs = now;
+                renderScreensaver(now);
+            }
+            return;
+        }
+    }
+
+    // Mode::NORMAL
+    if (!data.apMode && idleTimeoutS > 0 && (now - _lastActivityMs >= static_cast<unsigned long>(idleTimeoutS) * 1000UL)) {
+        enterScreensaver(now);
+        return;
+    }
+
+    bool forceRedraw = false;
+    if (!data.apMode && autorotate && (now - _lastPageSwitchMs >= PAGE_ROTATE_INTERVAL_MS)) {
+        _currentPage = (_currentPage + 1) % TOTAL_PAGES;
+        _lastPageSwitchMs = now;
+        forceRedraw = true;
+    }
+
+    if (forceRedraw || _lastRenderMs == 0 || (now - _lastRenderMs >= RENDER_INTERVAL_MS)) {
+        _lastRenderMs = now;
+        renderNormal(data);
+    }
+}
+
+void DisplayManager::handleButton(unsigned long now, const DisplaySnapshot& data) {
+#if HAS_USER_BTN
+    const bool reading = (digitalRead(BTN_PIN) == HIGH);
+    if (reading != _lastBtnReading) {
+        _lastDebounceMs = now;
+        _lastBtnReading = reading;
+    }
+
+    if ((now - _lastDebounceMs) >= BTN_DEBOUNCE_MS && reading != _btnStableState) {
+        _btnStableState = reading;
+        if (!_btnStableState) {
+            // Taste gedrueckt (Active LOW)
+            _pressStartMs = now;
+            _longPressHandled = false;
+        } else {
+            // Taste losgelassen
+            const unsigned long heldMs = now - _pressStartMs;
+            if (!_longPressHandled && heldMs < SHORT_PRESS_MAX_MS) {
+                onShortPress(now, data);
+            }
+        }
+    }
+
+    // Long Press sofort ausloesen, sobald >= 800 ms gehalten
+    if (!_btnStableState && !_longPressHandled && (now - _pressStartMs >= LONG_PRESS_MIN_MS)) {
+        _longPressHandled = true;
+        onLongPress(now, data);
+    }
+#else
+    (void)now;
+    (void)data;
+#endif
+}
+
+void DisplayManager::onShortPress(unsigned long now, const DisplaySnapshot& /*data*/) {
+    _lastActivityMs = now;
+
+    if (_mode == Mode::SCREENSAVER) {
+        // Nur aufwecken, NICHT direkt weiterblaettern
+        wakeFromScreensaver(now);
+        return;
+    }
+
+    if (_mode == Mode::MENU) {
+        _menuIndex = (_menuIndex + 1) % MENU_ITEMS;
+        _lastRenderMs = 0;
+        return;
+    }
+
+    // Mode::NORMAL -> naechste Status-Seite
+    _currentPage = (_currentPage + 1) % TOTAL_PAGES;
+    _lastPageSwitchMs = now;
+    _lastRenderMs = 0;
+}
+
+void DisplayManager::onLongPress(unsigned long now, const DisplaySnapshot& /*data*/) {
+    _lastActivityMs = now;
+
+    if (_mode == Mode::SCREENSAVER) {
+        wakeFromScreensaver(now);
+    }
+
+    if (_mode == Mode::NORMAL) {
+        _mode = Mode::MENU;
+        _menuIndex = 0;
+        _lastRenderMs = 0;
+        return;
+    }
+
+    if (_mode == Mode::MENU) {
+        executeMenuAction(now);
+    }
+}
+
+void DisplayManager::executeMenuAction(unsigned long now) {
+    _lastActivityMs = now;
+
+    switch (_menuIndex) {
+        case 0:  // Fetch All Now
+            if (_callbacks.onFetchAll) {
+                _callbacks.onFetchAll();
+            }
+            _currentPage = 1;  // Direkt zur Health-Seite
+            _mode = Mode::NORMAL;
+            _lastRenderMs = 0;
+            break;
+
+        case 1:  // Screensaver cycle
+            if (_configManager) {
+                auto& cfg = _configManager->getConfig();
+                if (cfg.displayScreensaver == "dotwave") cfg.displayScreensaver = "terrain";
+                else if (cfg.displayScreensaver == "terrain") cfg.displayScreensaver = "torus";
+                else if (cfg.displayScreensaver == "torus") cfg.displayScreensaver = "plasma";
+                else if (cfg.displayScreensaver == "plasma") cfg.displayScreensaver = "eyes";
+                else if (cfg.displayScreensaver == "eyes") cfg.displayScreensaver = "matrix";
+                else if (cfg.displayScreensaver == "matrix") cfg.displayScreensaver = "life";
+                else if (cfg.displayScreensaver == "life") cfg.displayScreensaver = "stars";
+                else if (cfg.displayScreensaver == "stars") cfg.displayScreensaver = "radar";
+                else if (cfg.displayScreensaver == "radar") cfg.displayScreensaver = "bounce";
+                else if (cfg.displayScreensaver == "bounce") cfg.displayScreensaver = "off";
+                else cfg.displayScreensaver = "dotwave";
+                _configManager->save();
+            }
+            _lastRenderMs = 0;
+            break;
+
+        case 2:  // Auto-Rotate toggle
+            if (_configManager) {
+                auto& cfg = _configManager->getConfig();
+                cfg.displayAutorotate = !cfg.displayAutorotate;
+                _configManager->save();
+            }
+            _lastRenderMs = 0;
+            break;
+
+        case 3:  // Flip 180
+            if (_configManager) {
+                auto& cfg = _configManager->getConfig();
+                cfg.displayFlip = !cfg.displayFlip;
+                applyConfig(cfg);
+                _configManager->save();
+            }
+            _lastRenderMs = 0;
+            break;
+
+        case 4:  // Brightness Low / Med / High
+            if (_configManager) {
+                auto& cfg = _configManager->getConfig();
+                if (cfg.displayBrightness < 100) cfg.displayBrightness = 160;
+                else if (cfg.displayBrightness < 220) cfg.displayBrightness = 255;
+                else cfg.displayBrightness = 50;
+                applyConfig(cfg);
+                _configManager->save();
+            }
+            _lastRenderMs = 0;
+            break;
+
+        case 5:  // Reboot
+            showBootStatus("Rebooting...", "Bitte warten");
+            if (_callbacks.onReboot) {
+                _callbacks.onReboot();
+            }
+            _mode = Mode::NORMAL;
+            break;
+
+        case 6:  // Exit
+        default:
+            _mode = Mode::NORMAL;
+            _lastRenderMs = 0;
+            break;
+    }
+}
+
+void DisplayManager::enterScreensaver(unsigned long now) {
+    _mode = Mode::SCREENSAVER;
+    _lastFrameMs = now;
+    const String saver = _configManager ? _configManager->getConfig().displayScreensaver : String("stars");
+    if (saver == "off") {
+        _u8g2->setPowerSave(1);
+        _powerSaveActive = true;
+    } else {
+        _u8g2->setPowerSave(0);
+        _powerSaveActive = false;
+    }
+}
+
+void DisplayManager::wakeFromScreensaver(unsigned long now) {
+    _mode = Mode::NORMAL;
+    _lastActivityMs = now;
+    _lastPageSwitchMs = now;
+    if (_powerSaveActive) {
+        _u8g2->setPowerSave(0);
+        _powerSaveActive = false;
+    }
+    _lastRenderMs = 0;
+}
+
+void DisplayManager::renderNormal(const DisplaySnapshot& data) {
+    _u8g2->clearBuffer();
+
+    if (data.apMode) {
+        drawApScreen(data);
+    } else {
+        switch (_currentPage) {
+            case 0: drawPageSystem(data); break;
+            case 1: drawPageHealth(data); break;
+            case 2:
+            default: drawPageLastRepeater(data); break;
+        }
+    }
+
+    _u8g2->sendBuffer();
+}
+
+void DisplayManager::renderMenu() {
+    const ObserverConfig* cfg = _configManager ? &_configManager->getConfig() : nullptr;
+
+    String items[MENU_ITEMS];
+    items[0] = "Fetch All Now";
+    items[1] = "Saver: " + (cfg ? cfg->displayScreensaver : String("stars"));
+    items[2] = String("AutoRot: ") + ((cfg && cfg->displayAutorotate) ? "ON" : "OFF");
+    items[3] = String("Flip 180: ") + ((cfg && cfg->displayFlip) ? "ON" : "OFF");
+    items[4] = String("Bright: ") + brightnessLabel(cfg ? cfg->displayBrightness : 200);
+    items[5] = "Reboot";
+    items[6] = "Exit";
+
+    _u8g2->clearBuffer();
+    _u8g2->setFont(u8g2_font_6x10_tf);
+    _u8g2->drawStr(0, 10, "MENU (Short:Next L:OK)");
+    _u8g2->drawHLine(0, 13, 128);
+
+    // 4 sichtbare Zeilen im Scrolling-Viewport
+    constexpr uint8_t VISIBLE = 4;
+    uint8_t topIdx = 0;
+    if (_menuIndex >= VISIBLE) {
+        topIdx = _menuIndex - (VISIBLE - 1);
+    }
+
+    for (uint8_t row = 0; row < VISIBLE; ++row) {
+        uint8_t idx = topIdx + row;
+        if (idx >= MENU_ITEMS) break;
+        const int y = 25 + row * 12;
+        if (idx == _menuIndex) {
+            _u8g2->drawBox(0, y - 9, 128, 11);
+            _u8g2->setDrawColor(0);
+            _u8g2->drawStr(3, y, ("> " + items[idx]).c_str());
+            _u8g2->setDrawColor(1);
+        } else {
+            _u8g2->drawStr(3, y, ("  " + items[idx]).c_str());
+        }
+    }
+
+    _u8g2->sendBuffer();
+}
+
+void DisplayManager::renderScreensaver(unsigned long now) {
+    const String saver = _configManager ? _configManager->getConfig().displayScreensaver : String("dotwave");
+    if (saver == "off") {
+        if (!_powerSaveActive) {
+            _u8g2->setPowerSave(1);
+            _powerSaveActive = true;
+        }
+        return;
+    }
+
+    _u8g2->clearBuffer();
+    if (saver == "terrain") {
+        renderSaverTerrain();
+    } else if (saver == "torus") {
+        renderSaverTorus();
+    } else if (saver == "plasma") {
+        renderSaverPlasma();
+    } else if (saver == "eyes") {
+        renderSaverEyes(now);
+    } else if (saver == "matrix") {
+        renderSaverMatrix();
+    } else if (saver == "life") {
+        renderSaverLife();
+    } else if (saver == "stars") {
+        renderSaverStars();
+    } else if (saver == "radar") {
+        renderSaverRadar();
+    } else if (saver == "bounce") {
+        renderSaverBounce();
+    } else {
+        renderSaverDotwave();
+    }
+    _u8g2->sendBuffer();
+}
+
+void DisplayManager::initStars() {
+    for (size_t i = 0; i < NUM_STARS; ++i) {
+        _stars[i].x = static_cast<float>(random(-64, 64));
+        _stars[i].y = static_cast<float>(random(-32, 32));
+        _stars[i].z = static_cast<float>(random(10, 120));
+    }
+}
+
+void DisplayManager::renderSaverStars() {
+    for (size_t i = 0; i < NUM_STARS; ++i) {
+        _stars[i].z -= 3.2f;
+        if (_stars[i].z <= 2.0f) {
+            _stars[i].x = static_cast<float>(random(-64, 64));
+            _stars[i].y = static_cast<float>(random(-32, 32));
+            _stars[i].z = 120.0f;
+        }
+        int sx = 64 + static_cast<int>((_stars[i].x * 56.0f) / _stars[i].z);
+        int sy = 32 + static_cast<int>((_stars[i].y * 56.0f) / _stars[i].z);
+        if (sx < 0 || sx >= 128 || sy < 0 || sy >= 64) {
+            _stars[i].x = static_cast<float>(random(-64, 64));
+            _stars[i].y = static_cast<float>(random(-32, 32));
+            _stars[i].z = 120.0f;
+            continue;
+        }
+        if (_stars[i].z < 36.0f) {
+            _u8g2->drawBox(sx, sy, 2, 2);
+        } else {
+            _u8g2->drawPixel(sx, sy);
+        }
+    }
+}
+
+void DisplayManager::initRadar() {
+    _radarAngle = 0.0f;
+    for (size_t i = 0; i < NUM_PINGS; ++i) {
+        _pings[i].angle = static_cast<float>(random(0, 628)) / 100.0f;
+        _pings[i].radius = static_cast<float>(random(8, 28));
+        _pings[i].intensity = 0;
+    }
+}
+
+void DisplayManager::renderSaverRadar() {
+    constexpr int cx = 64;
+    constexpr int cy = 32;
+
+    _u8g2->drawCircle(cx, cy, 10);
+    _u8g2->drawCircle(cx, cy, 20);
+    _u8g2->drawCircle(cx, cy, 30);
+    _u8g2->drawHLine(cx - 30, cy, 61);
+    _u8g2->drawVLine(cx, cy - 30, 61);
+
+    _radarAngle += 0.14f;
+    if (_radarAngle >= 6.28318f) {
+        _radarAngle -= 6.28318f;
+    }
+
+    int ex = cx + static_cast<int>(cosf(_radarAngle) * 30.0f);
+    int ey = cy + static_cast<int>(sinf(_radarAngle) * 30.0f);
+    _u8g2->drawLine(cx, cy, ex, ey);
+
+    for (size_t i = 0; i < NUM_PINGS; ++i) {
+        float diff = fabsf(_radarAngle - _pings[i].angle);
+        if (diff > 3.14159f) diff = 6.28318f - diff;
+        if (diff < 0.18f) {
+            _pings[i].intensity = 18;
+        } else if (_pings[i].intensity > 0) {
+            _pings[i].intensity--;
+            if (_pings[i].intensity == 0) {
+                _pings[i].angle = static_cast<float>(random(0, 628)) / 100.0f;
+                _pings[i].radius = static_cast<float>(random(8, 28));
+            }
+        }
+        if (_pings[i].intensity > 0) {
+            int px = cx + static_cast<int>(cosf(_pings[i].angle) * _pings[i].radius);
+            int py = cy + static_cast<int>(sinf(_pings[i].angle) * _pings[i].radius);
+            if (_pings[i].intensity > 8) {
+                _u8g2->drawDisc(px, py, 2);
+            } else {
+                _u8g2->drawPixel(px, py);
+            }
+        }
+    }
+}
+
+void DisplayManager::renderSaverBounce() {
+    constexpr float boxW = 78.0f;
+    constexpr float boxH = 20.0f;
+
+    _bounceX += _bounceVx;
+    _bounceY += _bounceVy;
+
+    if (_bounceX <= 0.0f) { _bounceX = 0.0f; _bounceVx = -_bounceVx; }
+    if (_bounceX + boxW >= 127.0f) { _bounceX = 127.0f - boxW; _bounceVx = -_bounceVx; }
+    if (_bounceY <= 0.0f) { _bounceY = 0.0f; _bounceVy = -_bounceVy; }
+    if (_bounceY + boxH >= 63.0f) { _bounceY = 63.0f - boxH; _bounceVy = -_bounceVy; }
+
+    int x = static_cast<int>(_bounceX);
+    int y = static_cast<int>(_bounceY);
+
+    _u8g2->setFont(u8g2_font_6x10_tf);
+    _u8g2->drawStr(x, y + 9, "CarinthiaMesh");
+
+    time_t nowEpoch = time(nullptr);
+    char tbuf[16];
+    if (nowEpoch > 1700000000L) {
+        struct tm tmUtc;
+        gmtime_r(&nowEpoch, &tmUtc);
+        strftime(tbuf, sizeof(tbuf), "%H:%M:%S UTC", &tmUtc);
+    } else {
+        String up = formatUptimeShort(static_cast<uint32_t>(millis() / 1000UL));
+        snprintf(tbuf, sizeof(tbuf), "Up %s", up.c_str());
+    }
+    _u8g2->drawStr(x, y + 19, tbuf);
+}
+
+void DisplayManager::renderSaverDotwave() {
+    // Endlose 3D-Perspektiv-Dot-Wave ohne sichtbare Raender links/rechts/unten
+    _animTime += 0.11f;
+    constexpr float zStep = 0.58f;
+    const float zScroll = fmodf(_animTime * 0.9f, zStep);
+
+    for (int zi = 0; zi < 18; ++zi) {
+        const float z = 1.45f + static_cast<float>(zi) * zStep - zScroll;
+        if (z < 1.15f) continue;
+
+        const float worldZ = z + _animTime * 0.9f;
+        // X-Breite skaliert mit Z, damit der Viewport links & rechts voll ausgefuellt ist
+        const float maxX = z * 1.35f + 1.8f;
+        const float xStep = 0.44f;
+        const int halfCols = static_cast<int>(maxX / xStep) + 1;
+        const bool nearDot = (z < 4.2f);
+
+        for (int xi = -halfCols; xi <= halfCols; ++xi) {
+            const float x = static_cast<float>(xi) * xStep;
+            const float wy = sinf(x * 0.65f + _animTime * 1.15f) * 0.65f +
+                             cosf(worldZ * 0.55f - _animTime * 0.75f) * 0.55f +
+                             sinf((x + worldZ) * 0.35f + _animTime * 0.5f) * 0.30f;
+
+            const int sx = 64 + static_cast<int>((x * 74.0f) / z);
+            const int sy = 14 + static_cast<int>(((2.45f - wy) * 48.0f) / z);
+
+            if (sx < 0 || sx >= 128 || sy < 0 || sy >= 64) continue;
+            if (nearDot) {
+                _u8g2->drawBox(sx, sy, 2, 2);
+            } else {
+                _u8g2->drawPixel(sx, sy);
+            }
+        }
+    }
+}
+
+void DisplayManager::renderSaverTerrain() {
+    // Endloser 3D-Flug ueber Gebirgslandschaft mit Front-to-Back Hidden-Line-Occlusion
+    _animTime += 0.18f;
+    int8_t horizon[128];
+    for (int i = 0; i < 128; ++i) horizon[i] = 64;
+
+    constexpr int NUM_SLICES = 14;
+    constexpr float zStep = 0.60f;
+    const float zScroll = fmodf(_animTime, zStep);
+
+    for (int s = 0; s < NUM_SLICES; ++s) {
+        const float z = 1.25f + static_cast<float>(s) * zStep - zScroll;
+        if (z < 1.0f) continue;
+        const float wz = z + _animTime;
+        const float invZ = 1.0f / z;
+
+        int prevX = -1;
+        int prevY = 64;
+        bool prevVisible = false;
+
+        for (int sx = 0; sx < 128; sx += 2) {
+            const float wx = (static_cast<float>(sx - 64) * z) * 0.022f;
+            const float valley = fabsf(wx) * 0.32f;
+            const float ridge =
+                sinf(wx * 0.95f + wz * 0.35f) * 0.55f +
+                cosf(wx * 0.45f - wz * 0.65f) * 0.65f +
+                sinf(wx * 1.9f + wz * 1.1f) * 0.22f +
+                valley;
+
+            int sy = 16 + static_cast<int>(((2.4f - ridge) * 34.0f) * invZ);
+            if (sy < 0) sy = 0;
+            if (sy > 63) sy = 63;
+
+            const bool vis = (sy < horizon[sx]);
+            if (vis) {
+                if (prevVisible && prevX >= 0) {
+                    _u8g2->drawLine(prevX, prevY, sx, sy);
+                } else {
+                    _u8g2->drawPixel(sx, sy);
+                }
+                horizon[sx] = static_cast<int8_t>(sy);
+                if (sx + 1 < 128 && sy < horizon[sx + 1]) {
+                    horizon[sx + 1] = static_cast<int8_t>(sy);
+                }
+            }
+            prevX = sx;
+            prevY = sy;
+            prevVisible = vis;
+        }
+    }
+}
+
+void DisplayManager::renderSaverTorus() {
+    // Rotierender 3D-Torus (Donut) mit 128x64 Z-Buffer & 4x4 Bayer-Dithering
+    static constexpr uint8_t BAYER4[4][4] = {
+        { 0,  8,  2, 10},
+        {12,  4, 14,  6},
+        { 3, 11,  1,  9},
+        {15,  7, 13,  5}
+    };
+
+    memset(_zbuf, 0, sizeof(_zbuf));
+    _torusA += 0.07f;
+    _torusB += 0.045f;
+
+    const float sinA = sinf(_torusA), cosA = cosf(_torusA);
+    const float sinB = sinf(_torusB), cosB = cosf(_torusB);
+
+    for (float theta = 0.0f; theta < 6.28318f; theta += 0.14f) {
+        const float cosT = cosf(theta), sinT = sinf(theta);
+        const float h = cosT + 2.0f;  // R2=2.0, R1=1.0
+
+        for (float phi = 0.0f; phi < 6.28318f; phi += 0.065f) {
+            const float sinP = sinf(phi), cosP = cosf(phi);
+            const float D = 1.0f / (sinP * h * sinA + sinT * cosA + 5.0f);
+            const float t = sinP * h * cosA - sinT * sinA;
+
+            const int x = 64 + static_cast<int>(56.0f * D * (cosP * h * cosB - t * sinB));
+            const int y = 32 + static_cast<int>(52.0f * D * (cosP * h * sinB + t * cosB));
+            if (x < 0 || x >= 128 || y < 0 || y >= 64) continue;
+
+            const uint8_t zVal = static_cast<uint8_t>(min(255.0f, D * 600.0f));
+            const size_t idx = static_cast<size_t>(y) * 128U + static_cast<size_t>(x);
+            if (zVal > _zbuf[idx]) {
+                _zbuf[idx] = zVal;
+                // Beleuchtung (Normalen-Dotprodukt mit Lichtvektor) -> 0..16
+                const float lum =
+                    ((sinT * sinA - sinP * cosT * cosA) * cosB -
+                     sinP * cosT * sinA - sinT * cosA - cosP * cosT * sinB);
+                int level = static_cast<int>((lum + 0.35f) * 10.5f);
+                if (level > static_cast<int>(BAYER4[y & 3][x & 3])) {
+                    _u8g2->drawPixel(x, y);
+                }
+            }
+        }
+    }
+}
+
+void DisplayManager::renderSaverPlasma() {
+    // Gerichteter, ausgeduennter 2D-Plasma-Shader mit 256-Byte-Sinus-LUT & 4x4-Bayer-Dithering
+    static int8_t sinLut[256];
+    static bool lutInit = false;
+    if (!lutInit) {
+        for (int i = 0; i < 256; ++i) {
+            sinLut[i] = static_cast<int8_t>(lroundf(sinf(static_cast<float>(i) * 6.2831853f / 256.0f) * 127.0f));
+        }
+        lutInit = true;
+    }
+
+    static constexpr uint8_t BAYER4[4][4] = {
+        { 0,  8,  2, 10},
+        {12,  4, 14,  6},
+        { 3, 11,  1,  9},
+        {15,  7, 13,  5}
+    };
+
+    _animTime += 1.0f;
+    // Ruhige, gerichtete Drift quer ueber das Display (X + leichtes Y)
+    const uint8_t driftX = static_cast<uint8_t>(static_cast<uint32_t>(_animTime * 2.4f) & 0xFF);
+    const uint8_t driftY = static_cast<uint8_t>(static_cast<uint32_t>(_animTime * 0.85f) & 0xFF);
+    const uint8_t driftDiag = static_cast<uint8_t>(static_cast<uint32_t>(_animTime * 1.6f) & 0xFF);
+
+    for (int y = 0; y < 64; ++y) {
+        const uint8_t py = static_cast<uint8_t>(y * 3 - driftY);
+        const int8_t vy = sinLut[py];
+        const uint8_t* bRow = BAYER4[y & 3];
+
+        for (int x = 0; x < 128; ++x) {
+            const uint8_t px = static_cast<uint8_t>(x * 3 - driftX);
+            const uint8_t pd1 = static_cast<uint8_t>((x * 2 + y * 2) - driftDiag);
+            const uint8_t pd2 = static_cast<uint8_t>((x * 4 - y * 2) - driftX);
+
+            // Ueberlagerte Wellen (-508..+508); nur obere ~32% der Wellenkaemme hell ditheren
+            const int v = static_cast<int>(sinLut[px]) +
+                          static_cast<int>(vy) +
+                          static_cast<int>(sinLut[pd1]) +
+                          static_cast<int>(sinLut[pd2]);
+            if (v > 145) {
+                const int level = (v - 145) / 22;  // 0..16 fuer 4x4 Bayer-Schwelle
+                if (level > static_cast<int>(bRow[x & 3])) {
+                    _u8g2->drawPixel(x, y);
+                }
+            }
+        }
+    }
+}
+
+void DisplayManager::renderSaverEyes(unsigned long now) {
+    if (_eyeNextLookMs == 0 || now >= _eyeNextLookMs) {
+        static constexpr float LOOK_TARGETS[3] = {-12.0f, 0.0f, 12.0f};
+        _eyeTargetX = LOOK_TARGETS[random(0, 3)];
+        _eyeNextLookMs = now + static_cast<unsigned long>(random(1800, 4200));
+    }
+    _eyeLookX += (_eyeTargetX - _eyeLookX) * 0.25f;
+
+    if (_eyeBlinkStep == 0 && (_eyeNextBlinkMs == 0 || now >= _eyeNextBlinkMs)) {
+        _eyeBlinkStep = 1;
+        _eyeNextBlinkMs = now + static_cast<unsigned long>(random(2500, 6000));
+    }
+
+    int eyeH = 26;
+    int twitchY = 0;
+    if (_eyeTwitchFrames > 0) {
+        // Kurzes Aufzucken bei eingehendem LoRa-RX-Paket
+        eyeH = (_eyeTwitchFrames & 1) ? 32 : 28;
+        twitchY = -3;
+        _eyeTwitchFrames--;
+    } else if (_eyeBlinkStep > 0) {
+        static constexpr int BLINK_H[6] = {18, 8, 2, 2, 10, 20};
+        eyeH = BLINK_H[_eyeBlinkStep - 1];
+        _eyeBlinkStep++;
+        if (_eyeBlinkStep > 6) {
+            _eyeBlinkStep = 0;
+        }
+    }
+
+    const int eyeW = 28;
+    const int radius = (eyeH >= 10) ? 5 : 1;
+    const int leftX = 24 + static_cast<int>(_eyeLookX);
+    const int rightX = 76 + static_cast<int>(_eyeLookX);
+    const int topY = 32 - (eyeH / 2) + twitchY;
+
+    _u8g2->drawRBox(leftX, topY, eyeW, eyeH, radius);
+    _u8g2->drawRBox(rightX, topY, eyeW, eyeH, radius);
+
+    // Dezenter Lichtreflex bei geoeffneten Augen
+    if (eyeH >= 16) {
+        const int glX = static_cast<int>(_eyeLookX * 0.25f);
+        _u8g2->setDrawColor(0);
+        _u8g2->drawBox(leftX + 16 + glX, topY + 5, 4, 4);
+        _u8g2->drawBox(rightX + 16 + glX, topY + 5, 4, 4);
+        _u8g2->setDrawColor(1);
+    }
+}
+
+void DisplayManager::initMatrix() {
+    for (size_t i = 0; i < MATRIX_COLS; ++i) {
+        _matrix[i].y = static_cast<float>(random(-64, 64));
+        _matrix[i].speed = 1.6f + static_cast<float>(random(0, 24)) / 10.0f;
+        _matrix[i].len = static_cast<uint8_t>(random(10, 28));
+    }
+}
+
+void DisplayManager::renderSaverMatrix() {
+    for (size_t i = 0; i < MATRIX_COLS; ++i) {
+        _matrix[i].y += _matrix[i].speed;
+        if (_matrix[i].y - _matrix[i].len > 66.0f) {
+            _matrix[i].y = static_cast<float>(random(-24, -4));
+            _matrix[i].speed = 1.6f + static_cast<float>(random(0, 24)) / 10.0f;
+            _matrix[i].len = static_cast<uint8_t>(random(10, 28));
+        }
+
+        const int x = static_cast<int>(i) * 8 + 2;
+        const int headY = static_cast<int>(_matrix[i].y);
+
+        if (headY >= 0 && headY < 62) {
+            _u8g2->drawBox(x, headY, 3, 3);
+        }
+        for (int dy = 4; dy < _matrix[i].len; dy += 3) {
+            int py = headY - dy;
+            if (py < 0 || py >= 64) continue;
+            if (dy < (_matrix[i].len / 2)) {
+                _u8g2->drawBox(x + ((py + i) & 1), py, 2, 2);
+            } else if (((py + i) & 1) == 0) {
+                _u8g2->drawPixel(x + 1, py);
+            }
+        }
+    }
+}
+
+bool DisplayManager::lifeGet(const uint8_t* grid, int x, int y) const {
+    x = (x + LIFE_W) % LIFE_W;
+    y = (y + LIFE_H) % LIFE_H;
+    int bitIdx = y * LIFE_W + x;
+    return (grid[bitIdx >> 3] & (1U << (bitIdx & 7))) != 0;
+}
+
+void DisplayManager::lifeSet(uint8_t* grid, int x, int y, bool alive) {
+    int bitIdx = y * LIFE_W + x;
+    if (alive) {
+        grid[bitIdx >> 3] |= static_cast<uint8_t>(1U << (bitIdx & 7));
+    } else {
+        grid[bitIdx >> 3] &= static_cast<uint8_t>(~(1U << (bitIdx & 7)));
+    }
+}
+
+void DisplayManager::seedLife() {
+    memset(_lifeGrid, 0, sizeof(_lifeGrid));
+    for (int y = 0; y < LIFE_H; ++y) {
+        for (int x = 0; x < LIFE_W; ++x) {
+            if (random(0, 100) < 28) {
+                lifeSet(_lifeGrid, x, y, true);
+            }
+        }
+    }
+    _lifeGen = 0;
+    _lifePrevHash1 = 0;
+    _lifePrevHash2 = 0;
+    _lifeStallCount = 0;
+}
+
+void DisplayManager::renderSaverLife() {
+    memset(_lifeNext, 0, sizeof(_lifeNext));
+    uint32_t hash = 2166136261UL;
+    uint16_t aliveCount = 0;
+
+    for (int y = 0; y < LIFE_H; ++y) {
+        for (int x = 0; x < LIFE_W; ++x) {
+            bool cur = lifeGet(_lifeGrid, x, y);
+            if (cur) {
+                _u8g2->drawBox(x * 2, y * 2, 2, 2);
+                aliveCount++;
+            }
+
+            int n = 0;
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (dx == 0 && dy == 0) continue;
+                    if (lifeGet(_lifeGrid, x + dx, y + dy)) n++;
+                }
+            }
+            bool nextAlive = cur ? (n == 2 || n == 3) : (n == 3);
+            if (nextAlive) {
+                lifeSet(_lifeNext, x, y, true);
+                hash ^= static_cast<uint32_t>((y << 6) | x);
+                hash *= 16777619UL;
+            }
+        }
+    }
+
+    memcpy(_lifeGrid, _lifeNext, sizeof(_lifeGrid));
+    _lifeGen++;
+
+    if (aliveCount < 6 || hash == _lifePrevHash1 || hash == _lifePrevHash2) {
+        _lifeStallCount++;
+    } else {
+        _lifeStallCount = 0;
+    }
+    _lifePrevHash2 = _lifePrevHash1;
+    _lifePrevHash1 = hash;
+
+    if (_lifeGen >= 250 || _lifeStallCount >= 6) {
+        seedLife();
+    }
+}
+
+void DisplayManager::drawHeader(const char* title, uint8_t pageIdx) {
+    _u8g2->setFont(u8g2_font_6x10_tf);
+    _u8g2->drawStr(0, 10, title);
+    char pageBuf[8];
+    snprintf(pageBuf, sizeof(pageBuf), "%u/%u", static_cast<unsigned>(pageIdx + 1), TOTAL_PAGES);
+    _u8g2->drawStr(108, 10, pageBuf);
+    _u8g2->drawHLine(0, 13, 128);
+}
+
+void DisplayManager::drawApScreen(const DisplaySnapshot& data) {
+    _u8g2->setFont(u8g2_font_7x13B_tf);
+    _u8g2->drawStr(0, 14, "SETUP AP MODE");
+    _u8g2->drawHLine(0, 18, 128);
+
+    _u8g2->setFont(u8g2_font_6x10_tf);
+    _u8g2->drawStr(0, 32, "WLAN SSID:");
+    _u8g2->drawStr(0, 44, truncateStr(data.apSsid, 21).c_str());
+
+    _u8g2->setFont(u8g2_font_7x13B_tf);
+    _u8g2->drawStr(0, 62, data.ipAddress.c_str());
+}
+
+void DisplayManager::drawPageSystem(const DisplaySnapshot& data) {
+    drawHeader("SYSTEM", 0);
+    _u8g2->setFont(u8g2_font_6x10_tf);
+
+    char line[32];
+    if (data.wifiConnected) {
+        snprintf(line, sizeof(line), "IP: %s", data.ipAddress.c_str());
+    } else {
+        snprintf(line, sizeof(line), "WiFi: Offline");
+    }
+    _u8g2->drawStr(0, 25, line);
+
+    snprintf(line, sizeof(line), "MQTT:%s  RX:%lu",
+             data.mqttConnected ? "OK" : "OFF",
+             static_cast<unsigned long>(data.rxPackets));
+    _u8g2->drawStr(0, 37, line);
+
+    if (data.hasNoiseFloor) {
+        snprintf(line, sizeof(line), "NF:%.0fdBm Up:%s",
+                 data.noiseFloorDbm,
+                 formatUptimeShort(data.uptimeS).c_str());
+    } else {
+        snprintf(line, sizeof(line), "Up: %s", formatUptimeShort(data.uptimeS).c_str());
+    }
+    _u8g2->drawStr(0, 49, line);
+
+    if (data.observerBattMv > 0 && data.observerBattPct >= 0) {
+        snprintf(line, sizeof(line), "Batt: %umV (%d%%)",
+                 static_cast<unsigned>(data.observerBattMv),
+                 static_cast<int>(data.observerBattPct));
+    } else if (data.observerBattMv > 0) {
+        snprintf(line, sizeof(line), "Batt: %umV", static_cast<unsigned>(data.observerBattMv));
+    } else {
+        snprintf(line, sizeof(line), "USB Power");
+    }
+    _u8g2->drawStr(0, 62, line);
+}
+
+void DisplayManager::drawPageHealth(const DisplaySnapshot& data) {
+    drawHeader("HEALTH", 1);
+    _u8g2->setFont(u8g2_font_6x10_tf);
+
+    char line[32];
+    snprintf(line, sizeof(line), "Online: %u / %u",
+             static_cast<unsigned>(data.repeatersOnline),
+             static_cast<unsigned>(data.repeatersEnabled));
+    _u8g2->drawStr(0, 27, line);
+
+    String lastTime = formatTimeShort(data.lastCheckEpoch);
+    snprintf(line, sizeof(line), "Check:  %s", lastTime.c_str());
+    _u8g2->drawStr(0, 41, line);
+
+    if (data.checkInProgress) {
+        String active = "Poll: " + data.activeRepeaterName;
+        _u8g2->drawStr(0, 58, truncateStr(active, 21).c_str());
+    } else {
+        _u8g2->drawStr(0, 58, "Status: IDLE");
+    }
+}
+
+void DisplayManager::drawPageLastRepeater(const DisplaySnapshot& data) {
+    drawHeader("LETZTER REPEATER", 2);
+    _u8g2->setFont(u8g2_font_6x10_tf);
+
+    if (!data.hasLastRepeater) {
+        _u8g2->drawStr(0, 36, "Noch kein Poll");
+        _u8g2->drawStr(0, 50, "ausgefuehrt.");
+        return;
+    }
+
+    _u8g2->drawStr(0, 26, truncateStr(data.lastRepeaterName, 21).c_str());
+
+    char line[32];
+    if (!data.lastRepeaterOnline) {
+        _u8g2->drawStr(0, 42, "Status: OFFLINE");
+        return;
+    }
+
+    if (data.lastRepeaterBattMv > 0 && data.lastRepeaterBattPct >= 0) {
+        snprintf(line, sizeof(line), "Akku: %umV (%d%%)",
+                 static_cast<unsigned>(data.lastRepeaterBattMv),
+                 static_cast<int>(data.lastRepeaterBattPct));
+    } else if (data.lastRepeaterBattMv > 0) {
+        snprintf(line, sizeof(line), "Akku: %umV", static_cast<unsigned>(data.lastRepeaterBattMv));
+    } else {
+        snprintf(line, sizeof(line), "Akku: --");
+    }
+    _u8g2->drawStr(0, 42, line);
+
+    snprintf(line, sizeof(line), "RSSI %.0f  SNR %.1f",
+             data.lastRepeaterRssi,
+             data.lastRepeaterSnr);
+    _u8g2->drawStr(0, 58, line);
+}
+
+String DisplayManager::formatUptimeShort(uint32_t sec) {
+    uint32_t d = sec / 86400UL;
+    uint32_t h = (sec % 86400UL) / 3600UL;
+    uint32_t m = (sec % 3600UL) / 60UL;
+    char buf[20];
+    if (d > 0) {
+        snprintf(buf, sizeof(buf), "%lud %luh", static_cast<unsigned long>(d), static_cast<unsigned long>(h));
+    } else if (h > 0) {
+        snprintf(buf, sizeof(buf), "%luh %lum", static_cast<unsigned long>(h), static_cast<unsigned long>(m));
+    } else {
+        snprintf(buf, sizeof(buf), "%lum %lus", static_cast<unsigned long>(m), static_cast<unsigned long>(sec % 60UL));
+    }
+    return String(buf);
+}
+
+String DisplayManager::formatTimeShort(time_t epoch) {
+    if (epoch < 1700000000L) {
+        return "--:--:--";
+    }
+    struct tm tmUtc;
+    gmtime_r(&epoch, &tmUtc);
+    char buf[16];
+    strftime(buf, sizeof(buf), "%H:%M:%S UTC", &tmUtc);
+    return String(buf);
+}
+
+String DisplayManager::truncateStr(const String& s, size_t maxLen) {
+    if (s.length() <= maxLen) {
+        return s;
+    }
+    return s.substring(0, maxLen - 1) + ".";
+}
+
+const char* DisplayManager::brightnessLabel(uint8_t b) {
+    if (b < 100) return "Low";
+    if (b < 220) return "Med";
+    return "High";
+}
+
+#endif
