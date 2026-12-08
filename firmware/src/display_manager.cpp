@@ -2,6 +2,7 @@
 
 #if HAS_DISPLAY
 
+#include "lora_handler.h"
 #include <Wire.h>
 #include <cmath>
 
@@ -10,11 +11,14 @@ constexpr unsigned long PAGE_ROTATE_INTERVAL_MS = 10000UL;
 constexpr unsigned long RENDER_INTERVAL_MS = 1000UL;
 constexpr unsigned long SAVER_FRAME_INTERVAL_MS = 20UL;  // ~50 FPS Ziel-Framerate
 constexpr uint32_t OLED_I2C_CLOCK_HZ = 800000UL;         // 800 kHz Fast-Mode Plus fuer fluessige Frames
+constexpr unsigned long FADE_DURATION_MS = 200UL;        // Weicher Fade-Out / Fade-In (je 200 ms)
+constexpr unsigned long FADE_HOLD_BLACK_MS = 50UL;       // Kurze 50 ms Schwarzpause zwischen den Screens
+constexpr unsigned long BOOT_ANIM_STEP_MS = 90UL;        // Schrittzeit fuer das 3x3 Punktequadrat beim Booten
 constexpr unsigned long MENU_TIMEOUT_MS = 15000UL;
 constexpr unsigned long BTN_DEBOUNCE_MS = 50UL;
 constexpr unsigned long SHORT_PRESS_MAX_MS = 700UL;
 constexpr unsigned long LONG_PRESS_MIN_MS = 800UL;
-constexpr uint8_t TOTAL_PAGES = 3;
+constexpr uint8_t TOTAL_PAGES = 6;
 constexpr uint8_t MENU_ITEMS = 7;
 }  // namespace
 
@@ -101,7 +105,7 @@ void DisplayManager::applyConfig(const ObserverConfig& cfg) {
     }
 
     _u8g2->setFlipMode(cfg.displayFlip ? 1 : 0);
-    _u8g2->setContrast(cfg.displayBrightness);
+    applyBrightness(cfg.displayBrightness);
 
     const unsigned long now = millis();
     if (_mode == Mode::SCREENSAVER && cfg.displayScreensaver == "off") {
@@ -119,18 +123,109 @@ void DisplayManager::applyConfig(const ObserverConfig& cfg) {
     _lastRenderMs = 0;
 }
 
-void DisplayManager::showBootStatus(const char* line1, const char* line2) {
+void DisplayManager::drawMeshLogo(int ox, int oy) const {
+    // CarinthiaMesh Favicon (carinthiamesh.com/favicon.svg) als 40x40 1-Bit Badge:
+    // Abgerundeter Rahmen + fettes "CM" + 3-teiliger Kaernten-Balken darunter
+    _u8g2->drawRFrame(ox, oy, 40, 40, 8);
+
+    // Fettes "CM" mittig
+    _u8g2->setFont(u8g2_font_helvB14_tr);
+    const int tw = _u8g2->getStrWidth("CM");
+    _u8g2->drawStr(ox + (40 - tw) / 2, oy + 25, "CM");
+
+    // 3-teiliger Kaernten-Streifen (Gelb / Rot / Weiss -> 3 klar getrennte Segmente)
+    const int barY = oy + 31;
+    // Segment 1 (Gelb): 50% Muster
+    for (int dx = 0; dx < 8; ++dx) {
+        for (int dy = 0; dy < 3; ++dy) {
+            if (((dx + dy) & 1) == 0) _u8g2->drawPixel(ox + 6 + dx, barY + dy);
+        }
+    }
+    // Segment 2 (Rot): Rahmen / Mittelton
+    _u8g2->drawFrame(ox + 16, barY, 8, 3);
+    // Segment 3 (Weiss): Voll ausgefuellt
+    _u8g2->drawBox(ox + 26, barY, 8, 3);
+}
+
+void DisplayManager::renderBootScreenFrame() {
+    _u8g2->clearBuffer();
+    drawMeshLogo(10, 12);
+
+    _u8g2->setFont(u8g2_font_7x13B_tf);
+    _u8g2->drawStr(58, 22, "Carinthia");
+    _u8g2->drawStr(58, 35, "Mesh");
+
+    // 3x3 Punktequadrat als ruhige Ladeanimation (8 aeussere Punkte im Uhrzeigersinn)
+    static constexpr int8_t RING_X[8] = {0, 1, 2, 2, 2, 1, 0, 0};
+    static constexpr int8_t RING_Y[8] = {0, 0, 0, 1, 2, 2, 2, 1};
+    const int gridX = 81;
+    const int gridY = 42;
+    const int pitch = 7;
+
+    // Alle 9 Grundpunkte als dezente 1x1 Pixel
+    for (int gy = 0; gy < 3; ++gy) {
+        for (int gx = 0; gx < 3; ++gx) {
+            _u8g2->drawPixel(gridX + gx * pitch + 1, gridY + gy * pitch + 1);
+        }
+    }
+
+    // Aktiver Kopf (3x3 Box) + 2 Schweif-Punkte (2x2 Boxen) im Uhrzeigersinn
+    const uint8_t head = _bootAnimStep & 7;
+    const uint8_t tail1 = (head + 7) & 7;
+    const uint8_t tail2 = (head + 6) & 7;
+
+    _u8g2->drawBox(gridX + RING_X[head] * pitch, gridY + RING_Y[head] * pitch, 3, 3);
+    _u8g2->drawBox(gridX + RING_X[tail1] * pitch, gridY + RING_Y[tail1] * pitch, 2, 2);
+    _u8g2->drawBox(gridX + RING_X[tail2] * pitch + 1, gridY + RING_Y[tail2] * pitch + 1, 2, 2);
+
+    _u8g2->sendBuffer();
+}
+
+void DisplayManager::showBootStatus(const char* /*line1*/, const char* /*line2*/) {
     if (!_initialized || !_u8g2) {
         return;
     }
-    _u8g2->clearBuffer();
-    _u8g2->setFont(u8g2_font_7x13B_tf);
-    _u8g2->drawStr(0, 20, line1 ? line1 : "CarinthiaMesh");
-    _u8g2->drawHLine(0, 26, 128);
-    _u8g2->setFont(u8g2_font_6x10_tf);
-    _u8g2->drawStr(0, 42, line2 ? truncateStr(String(line2), 21).c_str() : "Booting...");
-    _u8g2->drawStr(0, 58, FIRMWARE_VERSION);
-    _u8g2->sendBuffer();
+
+    const bool firstBoot = !_bootScreenActive;
+    const uint8_t targetBright = _configManager ? _configManager->getConfig().displayBrightness : 200;
+    const uint8_t targetC = targetContrastForBrightness(targetBright);
+
+    if (firstBoot) {
+        _u8g2->clearBuffer();
+        _u8g2->sendBuffer();
+        applyBrightness(targetBright);
+        applyContrastSmooth(1);
+        delay(FADE_HOLD_BLACK_MS);
+        _bootAnimStep = 0;
+        _bootLastAnimMs = millis();
+        _bootScreenActive = true;
+        renderBootScreenFrame();
+
+        // Einmaliges, flackerfreies 200 ms Fade-In auf Zielhelligkeit (kein Pulsen)
+        constexpr int STEPS = 12;
+        constexpr unsigned long STEP_MS = FADE_DURATION_MS / STEPS;
+        for (int i = 1; i <= STEPS; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(STEPS);
+            const uint8_t c = static_cast<uint8_t>(lroundf(t * t * static_cast<float>(targetC)));
+            applyContrastSmooth(max<uint8_t>(1, c));
+            delay(STEP_MS);
+        }
+        applyContrastSmooth(targetC);
+    } else {
+        renderBootScreenFrame();
+    }
+}
+
+void DisplayManager::stepBootBreath() {
+    if (!_initialized || !_u8g2 || !_bootScreenActive) {
+        return;
+    }
+    const unsigned long now = millis();
+    if (now - _bootLastAnimMs >= BOOT_ANIM_STEP_MS) {
+        _bootLastAnimMs = now;
+        _bootAnimStep = (_bootAnimStep + 1) & 7;
+        renderBootScreenFrame();
+    }
 }
 
 void DisplayManager::loop(const DisplaySnapshot& data) {
@@ -139,6 +234,21 @@ void DisplayManager::loop(const DisplaySnapshot& data) {
     }
 
     const unsigned long now = millis();
+
+    // Beim ersten loop()-Aufruf nach setup() weich vom atmenden Boot-Screen auf Status-Seite 1/3 ueberblenden
+    if (_bootScreenActive) {
+        _bootScreenActive = false;
+        _lastActivityMs = now;
+        _lastPageSwitchMs = now;
+        _lastRenderMs = now;
+        _fadeFromBrightness = _currentBrightness;
+        const uint8_t cfgBright = _configManager ? _configManager->getConfig().displayBrightness : 200;
+        _fadeTargetBrightness = targetContrastForBrightness(cfgBright);
+        _pendingMode = Mode::NORMAL;
+        _pendingPage = 0;
+        _fadePhase = FadePhase::FADE_OUT;
+        _fadeStartMs = now;
+    }
 
     // LoRa-RX-Aufzucken fuer Roboter-Augen erkennen
     if (data.rxPackets != _lastSeenRxPackets) {
@@ -151,6 +261,15 @@ void DisplayManager::loop(const DisplaySnapshot& data) {
 #if HAS_USER_BTN
     handleButton(now, data);
 #endif
+
+    // Laufenden Fade-Uebergang nicht-blockierend fortschreiben
+    if (_fadePhase != FadePhase::NONE) {
+        stepFade(now, data);
+        if (_fadePhase == FadePhase::HOLD_BLACK) {
+            // Waehrend der 50ms Schwarzpause keine Zwischenframes rendern
+            return;
+        }
+    }
 
     const ObserverConfig* cfg = _configManager ? &_configManager->getConfig() : nullptr;
     const bool autorotate = cfg ? cfg->displayAutorotate : false;
@@ -181,16 +300,18 @@ void DisplayManager::loop(const DisplaySnapshot& data) {
     }
 
     // Mode::NORMAL
-    if (!data.apMode && idleTimeoutS > 0 && (now - _lastActivityMs >= static_cast<unsigned long>(idleTimeoutS) * 1000UL)) {
-        enterScreensaver(now);
+    if (_fadePhase == FadePhase::NONE && !data.apMode && idleTimeoutS > 0 &&
+        (now - _lastActivityMs >= static_cast<unsigned long>(idleTimeoutS) * 1000UL)) {
+        startTransition(now, Mode::SCREENSAVER, _currentPage);
         return;
     }
 
     bool forceRedraw = false;
-    if (!data.apMode && autorotate && (now - _lastPageSwitchMs >= PAGE_ROTATE_INTERVAL_MS)) {
-        _currentPage = (_currentPage + 1) % TOTAL_PAGES;
+    if (_fadePhase == FadePhase::NONE && !data.apMode && autorotate &&
+        (now - _lastPageSwitchMs >= PAGE_ROTATE_INTERVAL_MS)) {
         _lastPageSwitchMs = now;
-        forceRedraw = true;
+        startTransition(now, Mode::NORMAL, (_currentPage + 1) % TOTAL_PAGES);
+        return;
     }
 
     if (forceRedraw || _lastRenderMs == 0 || (now - _lastRenderMs >= RENDER_INTERVAL_MS)) {
@@ -237,8 +358,8 @@ void DisplayManager::onShortPress(unsigned long now, const DisplaySnapshot& /*da
     _lastActivityMs = now;
 
     if (_mode == Mode::SCREENSAVER) {
-        // Nur aufwecken, NICHT direkt weiterblaettern
-        wakeFromScreensaver(now);
+        // Weich aus dem Screensaver aufwecken, NICHT direkt weiterblaettern
+        startTransition(now, Mode::NORMAL, _currentPage);
         return;
     }
 
@@ -248,10 +369,12 @@ void DisplayManager::onShortPress(unsigned long now, const DisplaySnapshot& /*da
         return;
     }
 
-    // Mode::NORMAL -> naechste Status-Seite
-    _currentPage = (_currentPage + 1) % TOTAL_PAGES;
+    // Mode::NORMAL -> weicher Fade zur naechsten Status-Seite
     _lastPageSwitchMs = now;
-    _lastRenderMs = 0;
+    const uint8_t nextPage = (_fadePhase == FadePhase::FADE_OUT)
+                                 ? ((_pendingPage + 1) % TOTAL_PAGES)
+                                 : ((_currentPage + 1) % TOTAL_PAGES);
+    startTransition(now, Mode::NORMAL, nextPage);
 }
 
 void DisplayManager::onLongPress(unsigned long now, const DisplaySnapshot& /*data*/) {
@@ -324,12 +447,13 @@ void DisplayManager::executeMenuAction(unsigned long now) {
             _lastRenderMs = 0;
             break;
 
-        case 4:  // Brightness Low / Med / High
+        case 4:  // Brightness Min / Low / Med / High
             if (_configManager) {
                 auto& cfg = _configManager->getConfig();
-                if (cfg.displayBrightness < 100) cfg.displayBrightness = 160;
-                else if (cfg.displayBrightness < 220) cfg.displayBrightness = 255;
-                else cfg.displayBrightness = 50;
+                if (cfg.displayBrightness <= 10) cfg.displayBrightness = 50;
+                else if (cfg.displayBrightness < 100) cfg.displayBrightness = 150;
+                else if (cfg.displayBrightness < 210) cfg.displayBrightness = 255;
+                else cfg.displayBrightness = 1;
                 applyConfig(cfg);
                 _configManager->save();
             }
@@ -376,6 +500,140 @@ void DisplayManager::wakeFromScreensaver(unsigned long now) {
     _lastRenderMs = 0;
 }
 
+uint8_t DisplayManager::targetContrastForBrightness(uint8_t brightness) const {
+    if (brightness == 0) return 0;
+    if (brightness < 64) {
+        return static_cast<uint8_t>(1 + (static_cast<uint16_t>(brightness) * 119U) / 63U);
+    }
+    if (brightness < 160) {
+        return static_cast<uint8_t>(20 + (static_cast<uint16_t>(brightness - 64) * 200U) / 95U);
+    }
+    return static_cast<uint8_t>(60 + (static_cast<uint16_t>(brightness - 160) * 195U) / 95U);
+}
+
+void DisplayManager::applyContrastSmooth(uint8_t contrast) {
+    if (!_u8g2) {
+        return;
+    }
+    _u8g2->setContrast(contrast);
+    _currentBrightness = contrast;
+}
+
+void DisplayManager::applyBrightness(uint8_t brightness) {
+    if (!_u8g2) {
+        return;
+    }
+
+    uint8_t precharge = 0xF1;
+    uint8_t vcomh = 0x40;
+    const uint8_t contrast = targetContrastForBrightness(brightness);
+
+    if (brightness == 0 || brightness < 64) {
+        // Nachtmodus / Min: minimale VCOMH & Pre-Charge-Phase fuer deutlich tieferes Dimmen
+        vcomh = 0x00;
+        precharge = 0x11;
+    } else if (brightness < 160) {
+        // Gedimmter Innenraum-Bereich
+        vcomh = 0x20;
+        precharge = 0x22;
+    } else {
+        // Tageslicht / volle Helligkeit
+        vcomh = 0x40;
+        precharge = 0xF1;
+    }
+
+    _u8g2->sendF("ca", 0xD9, precharge);  // Set Pre-Charge Period
+    _u8g2->sendF("ca", 0xDB, vcomh);      // Set VCOMH Deselect Level
+    _u8g2->setContrast(contrast);         // Set Contrast Control (0x81)
+    _currentBrightness = contrast;
+}
+
+void DisplayManager::startTransition(unsigned long now, Mode targetMode, uint8_t targetPage) {
+    const uint8_t targetBright = _configManager ? _configManager->getConfig().displayBrightness : 200;
+    const uint8_t targetContrast = targetContrastForBrightness(targetBright);
+    _pendingMode = targetMode;
+    _pendingPage = targetPage;
+    _fadeTargetBrightness = targetContrast;
+
+    // Wenn Display bereits per PowerSave aus war, direkt bei Min einschalten und weich hochblenden
+    if (_powerSaveActive && targetMode == Mode::NORMAL) {
+        _powerSaveActive = false;
+        _u8g2->setPowerSave(0);
+        applyBrightness(targetBright);
+        applyContrastSmooth(1);
+        _mode = Mode::NORMAL;
+        _currentPage = targetPage;
+        _lastActivityMs = now;
+        _lastPageSwitchMs = now;
+        _lastRenderMs = 0;
+        _fadePhase = FadePhase::FADE_IN;
+        _fadeStartMs = now;
+        return;
+    }
+
+    _fadeFromBrightness = _currentBrightness;
+    _fadePhase = FadePhase::FADE_OUT;
+    _fadeStartMs = now;
+}
+
+void DisplayManager::stepFade(unsigned long now, const DisplaySnapshot& data) {
+    const unsigned long elapsed = now - _fadeStartMs;
+
+    if (_fadePhase == FadePhase::FADE_OUT) {
+        const float t = min(1.0f, static_cast<float>(elapsed) / static_cast<float>(FADE_DURATION_MS));
+        // Flackerfreies Ausblenden ueber Contrast (0x81)
+        const float inv = 1.0f - t;
+        const uint8_t level = static_cast<uint8_t>(lroundf(inv * inv * static_cast<float>(_fadeFromBrightness)));
+        applyContrastSmooth(max<uint8_t>(1, level));
+
+        if (t >= 1.0f) {
+            // Display komplett schwarz schalten fuer FADE_HOLD_BLACK_MS (50 ms)
+            _u8g2->clearBuffer();
+            _u8g2->sendBuffer();
+            applyContrastSmooth(0);
+            _fadePhase = FadePhase::HOLD_BLACK;
+            _fadeStartMs = now;
+        }
+    } else if (_fadePhase == FadePhase::HOLD_BLACK) {
+        if (elapsed >= FADE_HOLD_BLACK_MS) {
+            // Nach 50 ms Schwarzpause neuen Inhalt rendern und 200 ms weich einblenden
+            if (_pendingMode == Mode::SCREENSAVER) {
+                enterScreensaver(now);
+                if (!_powerSaveActive) {
+                    renderScreensaver(now, SAVER_FRAME_INTERVAL_MS);
+                }
+            } else {
+                _mode = _pendingMode;
+                _currentPage = _pendingPage;
+                _lastActivityMs = now;
+                _lastPageSwitchMs = now;
+                _lastRenderMs = now;
+                if (_powerSaveActive) {
+                    _u8g2->setPowerSave(0);
+                    _powerSaveActive = false;
+                }
+                renderNormal(data);
+            }
+
+            if (_powerSaveActive) {
+                _fadePhase = FadePhase::NONE;
+            } else {
+                _fadePhase = FadePhase::FADE_IN;
+                _fadeStartMs = now;
+            }
+        }
+    } else if (_fadePhase == FadePhase::FADE_IN) {
+        const float t = min(1.0f, static_cast<float>(elapsed) / static_cast<float>(FADE_DURATION_MS));
+        const uint8_t level = static_cast<uint8_t>(lroundf(t * t * static_cast<float>(_fadeTargetBrightness)));
+        applyContrastSmooth(max<uint8_t>(1, level));
+
+        if (t >= 1.0f) {
+            applyContrastSmooth(_fadeTargetBrightness);
+            _fadePhase = FadePhase::NONE;
+        }
+    }
+}
+
 void DisplayManager::renderNormal(const DisplaySnapshot& data) {
     _u8g2->clearBuffer();
 
@@ -385,8 +643,11 @@ void DisplayManager::renderNormal(const DisplaySnapshot& data) {
         switch (_currentPage) {
             case 0: drawPageSystem(data); break;
             case 1: drawPageHealth(data); break;
-            case 2:
-            default: drawPageLastRepeater(data); break;
+            case 2: drawPageLastRepeater(data); break;
+            case 3: drawPageRadio(data); break;
+            case 4: drawPageHardware(data); break;
+            case 5:
+            default: drawPageObserver(data); break;
         }
     }
 
@@ -966,12 +1227,22 @@ void DisplayManager::renderSaverLife(float speed) {
     }
 }
 
-void DisplayManager::drawHeader(const char* title, uint8_t pageIdx) {
+void DisplayManager::drawHeader(const char* title, uint8_t pageIdx, time_t nowEpoch) {
     _u8g2->setFont(u8g2_font_6x10_tf);
     _u8g2->drawStr(0, 10, title);
+
+    // UTC-Zeit (HH:MM:SS) mittig im Header
+    char timeBuf[12] = "--:--:--";
+    if (nowEpoch >= 1700000000L) {
+        struct tm tmUtc;
+        gmtime_r(&nowEpoch, &tmUtc);
+        strftime(timeBuf, sizeof(timeBuf), "%H:%M:%S", &tmUtc);
+    }
+    _u8g2->drawStr(54, 10, timeBuf);
+
     char pageBuf[8];
     snprintf(pageBuf, sizeof(pageBuf), "%u/%u", static_cast<unsigned>(pageIdx + 1), TOTAL_PAGES);
-    _u8g2->drawStr(108, 10, pageBuf);
+    _u8g2->drawStr(109, 10, pageBuf);
     _u8g2->drawHLine(0, 13, 128);
 }
 
@@ -989,7 +1260,7 @@ void DisplayManager::drawApScreen(const DisplaySnapshot& data) {
 }
 
 void DisplayManager::drawPageSystem(const DisplaySnapshot& data) {
-    drawHeader("SYSTEM", 0);
+    drawHeader("SYSTEM", 0, data.nowEpoch);
     _u8g2->setFont(u8g2_font_6x10_tf);
 
     char line[32];
@@ -1027,7 +1298,7 @@ void DisplayManager::drawPageSystem(const DisplaySnapshot& data) {
 }
 
 void DisplayManager::drawPageHealth(const DisplaySnapshot& data) {
-    drawHeader("HEALTH", 1);
+    drawHeader("HEALTH", 1, data.nowEpoch);
     _u8g2->setFont(u8g2_font_6x10_tf);
 
     char line[32];
@@ -1049,7 +1320,7 @@ void DisplayManager::drawPageHealth(const DisplaySnapshot& data) {
 }
 
 void DisplayManager::drawPageLastRepeater(const DisplaySnapshot& data) {
-    drawHeader("LETZTER REPEATER", 2);
+    drawHeader("REPEATER", 2, data.nowEpoch);
     _u8g2->setFont(u8g2_font_6x10_tf);
 
     if (!data.hasLastRepeater) {
@@ -1081,6 +1352,109 @@ void DisplayManager::drawPageLastRepeater(const DisplaySnapshot& data) {
              data.lastRepeaterRssi,
              data.lastRepeaterSnr);
     _u8g2->drawStr(0, 58, line);
+}
+
+void DisplayManager::drawPageRadio(const DisplaySnapshot& data) {
+    drawHeader("LORA", 3, data.nowEpoch);
+    _u8g2->setFont(u8g2_font_6x10_tf);
+
+    char line[32];
+    snprintf(line, sizeof(line), "%.3f MHz  BW%.1f", LORA_FREQ_MHZ, LORA_BW_KHZ);
+    _u8g2->drawStr(0, 25, line);
+
+    snprintf(line, sizeof(line), "SF%u  CR4/%u  %ddBm", LORA_SF, LORA_CR, LORA_TX_POWER_DBM);
+    _u8g2->drawStr(0, 37, line);
+
+    if (data.hasNoiseFloor) {
+        snprintf(line, sizeof(line), "NF: %.1f dBm", data.noiseFloorDbm);
+        _u8g2->drawStr(0, 49, line);
+        // Kompakter Noise-Floor-Balken (-130 dBm = ruhig .. -80 dBm = viel Rauschen)
+        const int barX = 82, barY = 41, barW = 44, barH = 8;
+        _u8g2->drawFrame(barX, barY, barW, barH);
+        const float norm = min(1.0f, max(0.0f, (data.noiseFloorDbm + 130.0f) / 50.0f));
+        const int fillW = static_cast<int>(lroundf(norm * static_cast<float>(barW - 2)));
+        if (fillW > 0) {
+            _u8g2->drawBox(barX + 1, barY + 1, fillW, barH - 2);
+        }
+    } else {
+        _u8g2->drawStr(0, 49, "NF: --");
+    }
+
+    snprintf(line, sizeof(line), "RX Pakete: %lu", static_cast<unsigned long>(data.rxPackets));
+    _u8g2->drawStr(0, 62, line);
+}
+
+void DisplayManager::drawProgressBar(int x, int y, int w, int h, uint8_t pct) const {
+    if (pct > 100) pct = 100;
+    _u8g2->drawFrame(x, y, w, h);
+    const int fillW = static_cast<int>((static_cast<uint32_t>(pct) * static_cast<uint32_t>(w - 2)) / 100UL);
+    if (fillW > 0) {
+        _u8g2->drawBox(x + 1, y + 1, fillW, h - 2);
+    }
+}
+
+void DisplayManager::drawPageHardware(const DisplaySnapshot& data) {
+    drawHeader("HARDWARE", 4, data.nowEpoch);
+    _u8g2->setFont(u8g2_font_6x10_tf);
+
+    char line[24];
+
+    // Zeile 1: CPU % + Balken
+    snprintf(line, sizeof(line), "CPU %3u%%", static_cast<unsigned>(data.cpuUsagePct));
+    _u8g2->drawStr(0, 25, line);
+    drawProgressBar(54, 17, 72, 8, data.cpuUsagePct);
+
+    // Zeile 2: RAM % + Balken
+    uint8_t ramPct = 0;
+    if (data.totalHeapKb > 0 && data.freeHeapKb <= data.totalHeapKb) {
+        ramPct = static_cast<uint8_t>(((data.totalHeapKb - data.freeHeapKb) * 100UL) / data.totalHeapKb);
+    }
+    snprintf(line, sizeof(line), "RAM %3u%%", static_cast<unsigned>(ramPct));
+    _u8g2->drawStr(0, 37, line);
+    drawProgressBar(54, 29, 72, 8, ramPct);
+
+    // Zeile 3: Akku % + Balken (oder USB Power)
+    if (data.observerBattMv > 0 && data.observerBattPct >= 0) {
+        snprintf(line, sizeof(line), "BAT %3d%%", static_cast<int>(data.observerBattPct));
+        _u8g2->drawStr(0, 49, line);
+        drawProgressBar(54, 41, 72, 8, static_cast<uint8_t>(data.observerBattPct));
+    } else {
+        _u8g2->drawStr(0, 49, "BAT  USB Power");
+    }
+
+    // Zeile 4: SoC-Temperatur + freier Heap
+    snprintf(line, sizeof(line), "Temp:%.0fC  Free:%luKB",
+             data.chipTempC,
+             static_cast<unsigned long>(data.freeHeapKb));
+    _u8g2->drawStr(0, 62, line);
+}
+
+void DisplayManager::drawPageObserver(const DisplaySnapshot& data) {
+    drawHeader("OBSERVER", 5, data.nowEpoch);
+    _u8g2->setFont(u8g2_font_6x10_tf);
+
+    String titleLine = data.nodeName.isEmpty() ? String(BOARD_SLUG) : data.nodeName;
+    if (!data.iata.isEmpty()) {
+        titleLine += " [" + data.iata + "]";
+    }
+    _u8g2->drawStr(0, 25, truncateStr(titleLine, 21).c_str());
+
+    if (data.publicKey.length() >= 16) {
+        String keyShort = "ID: " + data.publicKey.substring(0, 8) + ".." + data.publicKey.substring(data.publicKey.length() - 6);
+        _u8g2->drawStr(0, 37, keyShort.c_str());
+    } else {
+        _u8g2->drawStr(0, 37, "ID: --");
+    }
+
+    char line[32];
+    if (data.wifiConnected) {
+        snprintf(line, sizeof(line), "WiFi: %d dBm", data.wifiRssi);
+    } else {
+        snprintf(line, sizeof(line), "WiFi: AP Mode");
+    }
+    _u8g2->drawStr(0, 49, line);
+
+    _u8g2->drawStr(0, 62, truncateStr(String("FW: ") + FIRMWARE_VERSION, 21).c_str());
 }
 
 String DisplayManager::formatUptimeShort(uint32_t sec) {
@@ -1117,8 +1491,9 @@ String DisplayManager::truncateStr(const String& s, size_t maxLen) {
 }
 
 const char* DisplayManager::brightnessLabel(uint8_t b) {
+    if (b <= 10) return "Min";
     if (b < 100) return "Low";
-    if (b < 220) return "Med";
+    if (b < 210) return "Med";
     return "High";
 }
 

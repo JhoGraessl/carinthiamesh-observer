@@ -16,8 +16,16 @@ struct DisplaySnapshot {
     bool wifiConnected = false;
     int wifiRssi = 0;
     bool mqttConnected = false;
+    time_t nowEpoch = 0;
     uint32_t uptimeS = 0;
+    uint32_t freeHeapKb = 0;
+    uint32_t totalHeapKb = 0;
+    uint8_t cpuUsagePct = 0;
+    float chipTempC = 0.0f;
     uint32_t rxPackets = 0;
+    String nodeName;
+    String iata;
+    String publicKey;
     bool hasNoiseFloor = false;
     float noiseFloorDbm = 0.0f;
     uint16_t observerBattMv = 0;
@@ -53,6 +61,7 @@ public:
     void setCallbacks(const DisplayCallbacks& callbacks);
     void applyConfig(const ObserverConfig& cfg);
     void showBootStatus(const char* line1, const char* line2 = nullptr);
+    void stepBootBreath();
     void loop(const DisplaySnapshot& data);
 
 private:
@@ -60,6 +69,13 @@ private:
         NORMAL,
         SCREENSAVER,
         MENU
+    };
+
+    enum class FadePhase {
+        NONE,
+        FADE_OUT,
+        HOLD_BLACK,
+        FADE_IN
     };
 
     struct Star {
@@ -87,6 +103,12 @@ private:
 
     void enterScreensaver(unsigned long now);
     void wakeFromScreensaver(unsigned long now);
+    void applyBrightness(uint8_t brightness);
+    void applyContrastSmooth(uint8_t contrast);
+    uint8_t targetContrastForBrightness(uint8_t brightness) const;
+    void startTransition(unsigned long now, Mode targetMode, uint8_t targetPage);
+    void stepFade(unsigned long now, const DisplaySnapshot& data);
+    void drawMeshLogo(int x, int y) const;
 
     void renderNormal(const DisplaySnapshot& data);
     void renderMenu();
@@ -103,11 +125,16 @@ private:
     void renderSaverMatrix(float speed);
     void renderSaverLife(float speed);
 
-    void drawHeader(const char* title, uint8_t pageIdx);
+    void drawHeader(const char* title, uint8_t pageIdx, time_t nowEpoch);
     void drawApScreen(const DisplaySnapshot& data);
     void drawPageSystem(const DisplaySnapshot& data);
     void drawPageHealth(const DisplaySnapshot& data);
     void drawPageLastRepeater(const DisplaySnapshot& data);
+    void drawPageRadio(const DisplaySnapshot& data);
+    void drawPageHardware(const DisplaySnapshot& data);
+    void drawPageObserver(const DisplaySnapshot& data);
+    void drawProgressBar(int x, int y, int w, int h, uint8_t pct) const;
+    void renderBootScreenFrame();
 
     void initStars();
     void initRadar();
@@ -126,11 +153,23 @@ private:
     U8G2_SSD1306_128X64_NONAME_F_HW_I2C* _u8g2 = nullptr;
 
     bool _initialized = false;
+    bool _bootScreenActive = false;
+    unsigned long _bootLastAnimMs = 0;
+    uint8_t _bootAnimStep = 0;
+    uint8_t _currentBrightness = 200;
     Mode _mode = Mode::NORMAL;
     bool _powerSaveActive = false;
 
     uint8_t _currentPage = 0;
     uint8_t _menuIndex = 0;
+
+    // Non-blocking Fade-Out / Fade-In Uebergaenge
+    FadePhase _fadePhase = FadePhase::NONE;
+    Mode _pendingMode = Mode::NORMAL;
+    uint8_t _pendingPage = 0;
+    unsigned long _fadeStartMs = 0;
+    uint8_t _fadeFromBrightness = 200;
+    uint8_t _fadeTargetBrightness = 200;
 
     unsigned long _lastActivityMs = 0;
     unsigned long _lastPageSwitchMs = 0;
@@ -155,7 +194,7 @@ private:
     float _bounceVx = 1.6f;
     float _bounceVy = 1.1f;
 
-    // Dotwave / Terrain / Torus / Plasma state
+    // Dotwave / Wave / Terrain / Torus / Plasma state
     float _animTime = 0.0f;
     float _torusA = 0.0f;
     float _torusB = 0.0f;
@@ -196,6 +235,7 @@ public:
     inline void setCallbacks(const DisplayCallbacks&) {}
     inline void applyConfig(const ObserverConfig&) {}
     inline void showBootStatus(const char*, const char* = nullptr) {}
+    inline void stepBootBreath() {}
     inline void loop(const DisplaySnapshot&) {}
 };
 

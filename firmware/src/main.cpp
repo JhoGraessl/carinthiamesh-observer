@@ -81,9 +81,14 @@ bool connectWifiStation() {
     WiFi.begin(cfg.wifiSsid.c_str(), cfg.wifiPass.c_str());
 
     const unsigned long startMs = millis();
+    unsigned long lastDotMs = startMs;
     while (WiFi.status() != WL_CONNECTED && (millis() - startMs) < WIFI_CONNECT_TIMEOUT_MS) {
-        delay(250);
-        Serial.print(".");
+        displayManager.stepBootBreath();
+        delay(25);
+        if (millis() - lastDotMs >= 250UL) {
+            lastDotMs = millis();
+            Serial.print(".");
+        }
     }
     Serial.println();
 
@@ -105,7 +110,8 @@ void syncNtpTime() {
 
     const unsigned long startMs = millis();
     while (!isNtpSynced() && (millis() - startMs) < 8000UL) {
-        delay(200);
+        displayManager.stepBootBreath();
+        delay(25);
     }
 
     if (isNtpSynced()) {
@@ -473,6 +479,17 @@ void setup() {
 }
 
 void loop() {
+    static uint64_t cpuWindowStartUs = 0;
+    static uint64_t cpuBusyAccumUs = 0;
+    static uint8_t cpuUsagePct = 0;
+    static float chipTempC = 0.0f;
+    static unsigned long lastTempSampleMs = 0;
+
+    const uint64_t loopStartUs = esp_timer_get_time();
+    if (cpuWindowStartUs == 0) {
+        cpuWindowStartUs = loopStartUs;
+    }
+
     processSerialCommands();
 
     if (rebootScheduled && (millis() - rebootRequestedAtMs) >= REBOOT_DELAY_MS) {
@@ -515,8 +532,16 @@ void loop() {
     snap.ipAddress = isApMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
     snap.wifiRssi = snap.wifiConnected ? WiFi.RSSI() : 0;
     snap.mqttConnected = isAnyMqttConnected();
+    snap.nowEpoch = time(nullptr);
     snap.uptimeS = static_cast<uint32_t>(millis() / 1000UL);
+    snap.freeHeapKb = ESP.getFreeHeap() / 1024UL;
+    snap.totalHeapKb = ESP.getHeapSize() / 1024UL;
+    snap.cpuUsagePct = cpuUsagePct;
+    snap.chipTempC = chipTempC;
     snap.rxPackets = loraHandler.getPacketsReceived();
+    snap.nodeName = configManager.getConfig().nodeName;
+    snap.iata = configManager.getConfig().iata;
+    snap.publicKey = configManager.getConfig().publicKey;
     snap.hasNoiseFloor = loraHandler.hasNoiseFloor();
     snap.noiseFloorDbm = loraHandler.getNoiseFloorDbm();
     snap.observerBattMv = loraHandler.getObserverBatteryMv();
@@ -541,5 +566,24 @@ void loop() {
     displayManager.loop(snap);
 #endif
 
-    delay(10);
+    // Chip-Temperatur alle 5s aktualisieren
+    const unsigned long nowMs = millis();
+    if (lastTempSampleMs == 0 || (nowMs - lastTempSampleMs) >= 5000UL) {
+        lastTempSampleMs = nowMs;
+        chipTempC = temperatureRead();
+    }
+
+    // Echte Loop-CPU-Auslastung (Busy-Zeit vs. 1s Messfenster)
+    const uint64_t loopEndUs = esp_timer_get_time();
+    cpuBusyAccumUs += (loopEndUs - loopStartUs);
+    const uint64_t windowElapsedUs = loopEndUs - cpuWindowStartUs;
+    if (windowElapsedUs >= 1000000ULL) {
+        uint64_t pct = (cpuBusyAccumUs * 100ULL) / windowElapsedUs;
+        if (pct > 100ULL) pct = 100ULL;
+        cpuUsagePct = static_cast<uint8_t>(pct);
+        cpuBusyAccumUs = 0;
+        cpuWindowStartUs = loopEndUs;
+    }
+
+    delay(2);
 }
