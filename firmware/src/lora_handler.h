@@ -96,6 +96,7 @@ struct RepeaterCacheEntry {
     unsigned long last_login_ms = 0;
     unsigned long last_activity_ms = 0;
     bool hasWorkingPath = false;
+    bool returnPathSynced = false;
     std::vector<String> configuredPath;
     std::vector<String> activePath;   // Hinweg innerhalb der aktiven Session
     std::vector<String> returnPath;   // Symmetrischer Rueckweg (exakt gespiegelt)
@@ -180,6 +181,8 @@ private:
         PREPARE_NEXT,
         SEND_LOGIN,
         WAIT_LOGIN,
+        SEND_RETURN_PATH,
+        WAIT_RETURN_PATH,
         SEND_STATUS,
         WAIT_STATUS,
         SEND_TELEMETRY,
@@ -208,6 +211,7 @@ private:
     void commitWorkingPathOnSuccess(const MeshCoreProto::ResponseHeaderInfo& info, const uint8_t* packet);
     void handleReqTimeout(unsigned long now, HealthState sendState, const char* reqLabel);
     bool sendLoginReq(const RepeaterConfig& repeater);
+    bool sendReturnPathPacket();
     bool sendMeshCoreRequest(uint8_t reqType, const uint8_t* extraData = nullptr, size_t extraLen = 0);
     bool transmitRawPacket(const uint8_t* packet, size_t len);
     bool isOwnerInfoDue(const String& pubkeyKey) const;

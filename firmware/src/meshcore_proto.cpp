@@ -414,6 +414,80 @@ size_t buildDirectLoginPacket(uint8_t* outPacket,
     return idx + encLen;
 }
 
+size_t buildDirectPathPacket(uint8_t* outPacket,
+                             size_t maxPacketLen,
+                             const uint8_t ownPub[32],
+                             const uint8_t remotePub[32],
+                             const uint8_t sharedSecret[32],
+                             const uint8_t* rawOutboundPathBytes,
+                             size_t rawOutboundPathLen,
+                             const uint8_t* rawReturnPathBytes,
+                             size_t rawReturnPathLen,
+                             const uint8_t randomBlob[4]) {
+    if (!outPacket || (rawOutboundPathLen % 2) != 0 || (rawReturnPathLen % 2) != 0) {
+        return 0;
+    }
+
+    const size_t outHopCount = rawOutboundPathLen / 2;
+    const size_t retHopCount = rawReturnPathLen / 2;
+    if (outHopCount > 63 || retHopCount > 63) {
+        return 0;
+    }
+
+    // Klartext nach Mesh::createPathReturn (extra_len == 0):
+    // [1B return_path_len][return_path bytes][0xFF dummy extra_type][4B random blob]
+    uint8_t plain[128];
+    const size_t plainLen = 1 + rawReturnPathLen + 1 + 4;
+    if (plainLen > sizeof(plain)) {
+        return 0;
+    }
+
+    size_t pIdx = 0;
+    if (retHopCount > 0) {
+        plain[pIdx++] = static_cast<uint8_t>((1U << 6) | (retHopCount & 0x3F));
+        memcpy(plain + pIdx, rawReturnPathBytes, rawReturnPathLen);
+        pIdx += rawReturnPathLen;
+    } else {
+        plain[pIdx++] = 0x00;
+    }
+    plain[pIdx++] = 0xFF;  // dummy extra_type (MeshCore Standard bei extra_len == 0)
+    if (randomBlob) {
+        memcpy(plain + pIdx, randomBlob, 4);
+    } else {
+        memset(plain + pIdx, 0, 4);
+    }
+    pIdx += 4;
+
+    size_t idx = 0;
+    if (idx + 2 + rawOutboundPathLen + 2 >= maxPacketLen) {
+        return 0;
+    }
+
+    // 1. Header: Version 1 (0), PAYLOAD_TYPE_PATH (0x08), ROUTE_TYPE_DIRECT (0x02) -> 0x22
+    outPacket[idx++] = static_cast<uint8_t>((PAYLOAD_VER_1 << 6) | (PAYLOAD_TYPE_PATH << 2) | ROUTE_TYPE_DIRECT);
+
+    // 2. Aeusserer Pfad (Hinweg mit 2-Byte Hops)
+    if (outHopCount > 0) {
+        outPacket[idx++] = static_cast<uint8_t>((1U << 6) | (outHopCount & 0x3F));
+        memcpy(outPacket + idx, rawOutboundPathBytes, rawOutboundPathLen);
+        idx += rawOutboundPathLen;
+    } else {
+        outPacket[idx++] = 0x00;
+    }
+
+    // 3. Payload-Wrapper: [dest_hash (1B)][src_hash (1B)][MAC (2B) + AES-128 Ciphertext]
+    outPacket[idx++] = remotePub[0];
+    outPacket[idx++] = ownPub[0];
+
+    size_t encLen = encryptThenMAC(sharedSecret, outPacket + idx, maxPacketLen - idx, plain, pIdx);
+    memset(plain, 0, sizeof(plain));
+    if (encLen == 0) {
+        return 0;
+    }
+
+    return idx + encLen;
+}
+
 const char* routeTypeName(uint8_t routeType) {
     switch (routeType & 0x03) {
         case ROUTE_TYPE_TRANSPORT_FLOOD: return "T_FLOOD";

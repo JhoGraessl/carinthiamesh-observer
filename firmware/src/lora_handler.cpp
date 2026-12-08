@@ -4,11 +4,15 @@
 #include <ArduinoJson.h>
 #include <WiFi.h>
 #include <cstring>
+#include <esp_system.h>
 #include <time.h>
 
 namespace {
 constexpr size_t MAX_LORA_PACKET_BYTES = 256;
 constexpr unsigned long INTER_REPEATER_DELAY_MS = 2000UL;
+constexpr unsigned long RETURN_PATH_PRE_TX_DELAY_MS = 350UL;
+constexpr unsigned long RETURN_PATH_PROPAGATION_DIRECT_MS = 600UL;
+constexpr unsigned long RETURN_PATH_PROPAGATION_HOP_MS = 1800UL;
 constexpr unsigned long NOISE_SAMPLE_INTERVAL_MS = 10000UL;
 constexpr unsigned long BATT_SAMPLE_INTERVAL_MS = 30000UL;
 }
@@ -342,6 +346,7 @@ void LoraHandler::handleHealthResponsePacket(const uint8_t* packet, size_t len, 
         session.is_logged_in = true;
         session.last_login_ms = now;
         session.last_activity_ms = now;
+        session.returnPathSynced = false;
         commitWorkingPathOnSuccess(info, packet);
 
         const char* modeLabel = (isAdmin || !_activeRepeater.adminPass.isEmpty()) ? "Admin" : "Guest";
@@ -357,7 +362,9 @@ void LoraHandler::handleHealthResponsePacket(const uint8_t* packet, size_t len, 
                                  true, rssi, snr);
 
         _loginAttempt = 1;
-        _hcState = _postLoginState;
+        // Symmetrischen Rueckweg per PAYLOAD_TYPE_PATH (0x08) beim Repeater setzen,
+        // damit nachfolgende Antworten DIRECT statt FLOOD zurueckkommen.
+        _hcState = HealthState::SEND_RETURN_PATH;
         _stateEnteredMs = now;
         return;
     }
@@ -546,6 +553,9 @@ void LoraHandler::processHealthStateMachine(unsigned long now) {
             if (!session.is_logged_in) {
                 _postLoginState = HealthState::SEND_STATUS;
                 _hcState = HealthState::SEND_LOGIN;
+            } else if (!session.returnPathSynced) {
+                _postLoginState = HealthState::SEND_STATUS;
+                _hcState = HealthState::SEND_RETURN_PATH;
             } else {
                 Serial.printf("[HEALTH] Aktive Session fuer '%s' weiterverwenden (Hin=%s, Rueck=%s).\n",
                               _activeRepeater.name.c_str(),
@@ -607,6 +617,31 @@ void LoraHandler::processHealthStateMachine(unsigned long now) {
                     }
                     _stateEnteredMs = now;
                 }
+            }
+            return;
+        }
+
+        case HealthState::SEND_RETURN_PATH: {
+            if (now - _stateEnteredMs < RETURN_PATH_PRE_TX_DELAY_MS) {
+                return;
+            }
+            if (sendReturnPathPacket()) {
+                _repeaterCache[_activeResult.repeaterPubkey].returnPathSynced = true;
+                _hcState = HealthState::WAIT_RETURN_PATH;
+            } else {
+                _hcState = _postLoginState;
+            }
+            _stateEnteredMs = now;
+            return;
+        }
+
+        case HealthState::WAIT_RETURN_PATH: {
+            const unsigned long waitMs = (_activePathLen > 0)
+                                             ? RETURN_PATH_PROPAGATION_HOP_MS
+                                             : RETURN_PATH_PROPAGATION_DIRECT_MS;
+            if (now - _stateEnteredMs >= waitMs) {
+                _hcState = _postLoginState;
+                _stateEnteredMs = now;
             }
             return;
         }
@@ -750,10 +785,13 @@ bool LoraHandler::prepareCryptoForActiveRepeater() {
     memset(ownPrivBytes, 0, sizeof(ownPrivBytes));
 
     // Symmetrischer Pfad: funktionierenden Session-Pfad beibehalten, solange die Config nicht geaendert wurde
-    const auto& session = _repeaterCache[_activeResult.repeaterPubkey];
+    auto& session = _repeaterCache[_activeResult.repeaterPubkey];
     if (session.is_logged_in && session.hasWorkingPath && session.configuredPath == _activeRepeater.path) {
         updateActivePathBuffers(session.activePath);
     } else {
+        if (session.configuredPath != _activeRepeater.path) {
+            session.returnPathSynced = false;
+        }
         updateActivePathBuffers(_activeRepeater.path);
     }
     return ok;
@@ -921,6 +959,42 @@ bool LoraHandler::sendLoginReq(const RepeaterConfig& repeater) {
                               HEALTH_MAX_ATTEMPTS);
 
     _reqSentMs = millis();
+    return transmitRawPacket(packet, packetLen);
+}
+
+bool LoraHandler::sendReturnPathPacket() {
+    uint8_t randomBlob[4];
+    esp_fill_random(randomBlob, sizeof(randomBlob));
+
+    uint8_t packet[MeshCoreProto::MAX_PACKET_SIZE];
+    const size_t packetLen = MeshCoreProto::buildDirectPathPacket(
+        packet,
+        sizeof(packet),
+        _ownPubBytes,
+        _remotePubBytes,
+        _sharedSecret,
+        _activePathBytes,
+        _activePathLen,
+        _activeReturnPathBytes,
+        _activeReturnPathLen,
+        randomBlob
+    );
+
+    if (packetLen == 0) {
+        Serial.printf("[HEALTH] FEHLER beim PAYLOAD_TYPE_PATH Paketbau fuer '%s'.\n",
+                      _activeRepeater.name.c_str());
+        return false;
+    }
+
+    Serial.printf("[HEALTH] Sende PAYLOAD_TYPE_PATH (0x08) an '%s' (%uB, Hin=%s -> Rueck=%s)\n",
+                  _activeRepeater.name.c_str(),
+                  static_cast<unsigned>(packetLen),
+                  formatPath(_activeOutboundPath).c_str(),
+                  formatPath(_activeReturnPath).c_str());
+    EventLog::instance().logf("HEALTH", "info", "%s Rueckweg gesetzt (PATH: %s)",
+                              _activeRepeater.name.c_str(),
+                              formatPath(_activeReturnPath).c_str());
+
     return transmitRawPacket(packet, packetLen);
 }
 

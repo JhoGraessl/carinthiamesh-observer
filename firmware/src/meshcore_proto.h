@@ -16,6 +16,7 @@ constexpr uint8_t ROUTE_TYPE_TRANSPORT_DIRECT = 0x03;
 constexpr uint8_t PAYLOAD_TYPE_REQ = 0x00;
 constexpr uint8_t PAYLOAD_TYPE_RESPONSE = 0x01;
 constexpr uint8_t PAYLOAD_TYPE_ANON_REQ = 0x07;
+constexpr uint8_t PAYLOAD_TYPE_PATH = 0x08;
 constexpr uint8_t PAYLOAD_VER_1 = 0x00;
 
 constexpr uint8_t RESP_SERVER_LOGIN_OK = 0x00;
@@ -103,6 +104,18 @@ size_t buildDirectLoginPacket(uint8_t* outPacket,
                               size_t rawPathLen,
                               uint32_t timestamp,
                               const String& password);
+
+// Baut ein ROUTE_TYPE_DIRECT + PAYLOAD_TYPE_PATH (0x08) Paket, um dem Repeater den gespiegelten Rueckweg mitzuteilen
+size_t buildDirectPathPacket(uint8_t* outPacket,
+                             size_t maxPacketLen,
+                             const uint8_t ownPub[32],
+                             const uint8_t remotePub[32],
+                             const uint8_t sharedSecret[32],
+                             const uint8_t* rawOutboundPathBytes,
+                             size_t rawOutboundPathLen,
+                             const uint8_t* rawReturnPathBytes,
+                             size_t rawReturnPathLen,
+                             const uint8_t randomBlob[4]);
 
 struct ResponseHeaderInfo {
     bool isResponse = false;
