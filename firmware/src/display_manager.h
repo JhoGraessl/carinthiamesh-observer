@@ -121,6 +121,7 @@ private:
     void renderSaverTorus(float speed);
     void renderSaverPlasma(float speed);
     void renderSaverStars(float speed);
+    void renderSaverWarp(float speed);
     void renderSaverRadar(float speed);
     void renderSaverBounce(float speed);
     void renderSaverEyes(unsigned long now, float frameScale, float speed);

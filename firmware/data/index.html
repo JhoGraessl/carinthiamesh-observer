@@ -591,11 +591,17 @@
               <label for="cfg-corescope-url">CoreScope URL (fuer Repeater-Picker im Browser)</label>
               <input type="text" id="cfg-corescope-url" placeholder="https://map.carinthiamesh.com" value="https://map.carinthiamesh.com">
             </div>
-            <div class="full-span">
-              <label class="checkbox-row">
-                <input type="checkbox" id="cfg-led-enabled" checked>
-                <span>Onboard Status-LED bei LoRa RX (50ms) / TX (120ms) aktivieren</span>
-              </label>
+            <div>
+              <label for="cfg-led-mode">Status-LED Modus (PWM)</label>
+              <select id="cfg-led-mode">
+                <option value="fade" selected>Weiches Ausfaden (RX/TX)</option>
+                <option value="blink">Klassisch Blinken (RX/TX)</option>
+                <option value="off">Aus</option>
+              </select>
+            </div>
+            <div>
+              <label for="cfg-led-bright">LED-Helligkeit: <span id="cfg-led-bright-val" class="num">140</span> / 255</label>
+              <input type="range" id="cfg-led-bright" min="10" max="255" value="140" style="width:100%; accent-color:var(--accent);" oninput="document.getElementById('cfg-led-bright-val').textContent=this.value;">
             </div>
             <div class="full-span">
               <label for="cfg-public-key">Observer Public Key (Ed25519 — Private Key bleibt geschuetzt)</label>
@@ -624,6 +630,7 @@
                     <option value="matrix">1-Bit Matrix Regen (matrix)</option>
                     <option value="life">Conway's Game of Life (life)</option>
                     <option value="stars">3D Starfield (stars)</option>
+                    <option value="warp">Hyperraum Warp (warp)</option>
                     <option value="radar">LoRa Radar (radar)</option>
                     <option value="bounce">Bouncing Logo / Uhrzeit (bounce)</option>
                     <option value="off">Display aus (off)</option>
@@ -1510,7 +1517,11 @@
         document.getElementById('cfg-disp-bright').value = br;
         document.getElementById('cfg-disp-bright-val').textContent = br;
         document.getElementById('cfg-disp-flip').checked = cfg.display_flip === true;
-        document.getElementById('cfg-led-enabled').checked = cfg.led_enabled !== false;
+        const ledMode = (cfg.led_enabled === false) ? 'off' : (cfg.led_mode || 'fade');
+        document.getElementById('cfg-led-mode').value = ledMode;
+        const ledBr = (cfg.led_brightness !== undefined) ? cfg.led_brightness : 140;
+        document.getElementById('cfg-led-bright').value = ledBr;
+        document.getElementById('cfg-led-bright-val').textContent = ledBr;
         updateOledPreviewControls();
 
         document.getElementById('cfg-wifi-ssid').value = (cfg.wifi && cfg.wifi.ssid) || '';
@@ -1638,7 +1649,9 @@
         screensaver_speed: parseFloat(document.getElementById('cfg-disp-speed').value) || 0.5,
         display_brightness: Math.min(255, Math.max(1, parseInt(document.getElementById('cfg-disp-bright').value, 10) || 200)),
         display_flip: document.getElementById('cfg-disp-flip').checked,
-        led_enabled: document.getElementById('cfg-led-enabled').checked,
+        led_mode: document.getElementById('cfg-led-mode').value,
+        led_enabled: document.getElementById('cfg-led-mode').value !== 'off',
+        led_brightness: Math.min(255, Math.max(10, parseInt(document.getElementById('cfg-led-bright').value, 10) || 140)),
         status_topic: document.getElementById('cfg-status-topic').value.trim(),
         packets_topic: document.getElementById('cfg-packets-topic').value.trim(),
         health_topic: document.getElementById('cfg-health-topic').value.trim(),
@@ -1774,6 +1787,26 @@
           if (sx < 0 || sx >= 128 || sy < 0 || sy >= 64) { s.x = (Math.random() - 0.5) * 128; s.y = (Math.random() - 0.5) * 64; s.z = 120; continue; }
           const sz = s.z < 36 ? 2 : 1;
           ctx.fillRect(sx, sy, sz, sz);
+        }
+      } else if (saver === 'warp') {
+        const dz = 3.8 * speed;
+        const trailZ = 14 + 8 * Math.min(1.5, speed);
+        for (const s of oledPrev.stars) {
+          s.z -= dz;
+          if (s.z <= 4) {
+            let nx = (Math.random() - 0.5) * 128, ny = (Math.random() - 0.5) * 64;
+            if (Math.abs(nx) < 6 && Math.abs(ny) < 4) nx = nx < 0 ? -10 : 10;
+            s.x = nx; s.y = ny; s.z = 75 + Math.random() * 45;
+          }
+          const x1 = Math.round(64 + (s.x * 58) / s.z), y1 = Math.round(32 + (s.y * 58) / s.z);
+          const x0 = Math.round(64 + (s.x * 58) / (s.z + trailZ)), y0 = Math.round(32 + (s.y * 58) / (s.z + trailZ));
+          if ((x0 < -4 || x0 >= 132 || y0 < -4 || y0 >= 68) && (x1 < -4 || x1 >= 132 || y1 < -4 || y1 >= 68)) {
+            s.x = (Math.random() - 0.5) * 128; s.y = (Math.random() - 0.5) * 64; s.z = 115; continue;
+          }
+          if (Math.abs(x1 - x0) + Math.abs(y1 - y0) >= 2) {
+            ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+            if (s.z < 32 && x1 >= 0 && x1 < 127 && y1 >= 0 && y1 < 63) ctx.fillRect(x1, y1, 2, 2);
+          }
         }
       } else if (saver === 'radar') {
         const cx = 64, cy = 32;

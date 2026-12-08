@@ -3,7 +3,9 @@
 
 #include <ArduinoJson.h>
 #include <WiFi.h>
+#include <cmath>
 #include <cstring>
+#include <esp_idf_version.h>
 #include <esp_system.h>
 #include <time.h>
 
@@ -1360,35 +1362,72 @@ String LoraHandler::formatIso8601Utc(time_t epoch) {
 
 void LoraHandler::ledInit() {
 #ifdef LED_PIN
-    pinMode(LED_PIN, OUTPUT);
-    ledSetRaw(false);
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+    ledcAttach(LED_PIN, 5000, 8);
+#else
+    ledcSetup(0, 5000, 8);
+    ledcAttachPin(LED_PIN, 0);
+#endif
+    _ledLastDuty = 255;  // Erzwingt initiales Ausschalten
+    ledSetPwm(0);
 #endif
 }
 
-void LoraHandler::ledSetRaw(bool on) {
+void LoraHandler::ledSetPwm(uint8_t level) {
 #ifdef LED_PIN
+    // Quadratische Gamma-Korrektur fuer weiche, fuers Auge lineare Helligkeitskurve
+    uint8_t gammaDuty = static_cast<uint8_t>((static_cast<uint16_t>(level) * static_cast<uint16_t>(level)) / 255U);
+    if (level > 0 && gammaDuty == 0) {
+        gammaDuty = 1;
+    }
 #if LED_ACTIVE_LOW
-    digitalWrite(LED_PIN, on ? LOW : HIGH);
+    const uint8_t hwDuty = static_cast<uint8_t>(255U - gammaDuty);
 #else
-    digitalWrite(LED_PIN, on ? HIGH : LOW);
+    const uint8_t hwDuty = gammaDuty;
+#endif
+    if (hwDuty == _ledLastDuty) {
+        return;
+    }
+    _ledLastDuty = hwDuty;
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+    ledcWrite(LED_PIN, hwDuty);
+#else
+    ledcWrite(0, hwDuty);
 #endif
 #else
-    (void)on;
+    (void)level;
 #endif
 }
 
 void LoraHandler::ledPulse(uint16_t durationMs) {
 #ifdef LED_PIN
-    if (!_configManager.getConfig().ledEnabled || durationMs == 0) {
+    const auto& cfg = _configManager.getConfig();
+    if (!cfg.ledEnabled || cfg.ledMode == "off" || durationMs == 0) {
         return;
     }
     const unsigned long now = millis();
-    const unsigned long targetOff = now + durationMs;
-    if (!_ledActive || static_cast<long>(targetOff - _ledOffAtMs) > 0) {
-        _ledOffAtMs = targetOff;
+    const bool isTx = (durationMs >= 100);
+    const uint8_t maxBright = cfg.ledBrightness;
+
+    if (cfg.ledMode == "blink") {
+        const unsigned long targetOff = now + durationMs;
+        if (!_ledActive || static_cast<long>(targetOff - _ledOffAtMs) > 0) {
+            _ledOffAtMs = targetOff;
+        }
+        _ledActive = true;
+        ledSetPwm(maxBright);
+        return;
+    }
+
+    // "fade": weiches PWM-Aufblitzen (RX ~60%, TX 100%) + sanftes Ausfaden
+    const uint8_t peak = isTx ? maxBright : static_cast<uint8_t>((static_cast<uint16_t>(maxBright) * 60U) / 100U);
+    _ledPulseStartMs = now;
+    _ledFadeDurationMs = isTx ? 340UL : 240UL;
+    if (!_ledActive || peak >= _ledPulsePeak) {
+        _ledPulsePeak = max<uint8_t>(16, peak);
     }
     _ledActive = true;
-    ledSetRaw(true);
+    ledSetPwm(_ledPulsePeak);
 #else
     (void)durationMs;
 #endif
@@ -1396,12 +1435,33 @@ void LoraHandler::ledPulse(uint16_t durationMs) {
 
 void LoraHandler::ledLoop(unsigned long now) {
 #ifdef LED_PIN
-    if (_ledActive) {
-        if (!_configManager.getConfig().ledEnabled || static_cast<long>(now - _ledOffAtMs) >= 0) {
+    const auto& cfg = _configManager.getConfig();
+    if (!cfg.ledEnabled || cfg.ledMode == "off") {
+        _ledActive = false;
+        ledSetPwm(0);
+        return;
+    }
+
+    if (cfg.ledMode == "blink") {
+        if (_ledActive && static_cast<long>(now - _ledOffAtMs) >= 0) {
             _ledActive = false;
-            ledSetRaw(false);
+            ledSetPwm(0);
+        }
+        return;
+    }
+
+    uint8_t pulseLevel = 0;
+    if (_ledActive) {
+        const unsigned long elapsed = now - _ledPulseStartMs;
+        if (elapsed >= _ledFadeDurationMs) {
+            _ledActive = false;
+        } else {
+            const float inv = 1.0f - (static_cast<float>(elapsed) / static_cast<float>(_ledFadeDurationMs));
+            pulseLevel = static_cast<uint8_t>(lroundf(inv * inv * static_cast<float>(_ledPulsePeak)));
         }
     }
+
+    ledSetPwm(pulseLevel);
 #else
     (void)now;
 #endif

@@ -421,7 +421,8 @@ void DisplayManager::executeMenuAction(unsigned long now) {
                 else if (cfg.displayScreensaver == "eyes") cfg.displayScreensaver = "matrix";
                 else if (cfg.displayScreensaver == "matrix") cfg.displayScreensaver = "life";
                 else if (cfg.displayScreensaver == "life") cfg.displayScreensaver = "stars";
-                else if (cfg.displayScreensaver == "stars") cfg.displayScreensaver = "radar";
+                else if (cfg.displayScreensaver == "stars") cfg.displayScreensaver = "warp";
+                else if (cfg.displayScreensaver == "warp") cfg.displayScreensaver = "radar";
                 else if (cfg.displayScreensaver == "radar") cfg.displayScreensaver = "bounce";
                 else if (cfg.displayScreensaver == "bounce") cfg.displayScreensaver = "off";
                 else cfg.displayScreensaver = "dotwave";
@@ -735,6 +736,8 @@ void DisplayManager::renderScreensaver(unsigned long now, unsigned long elapsedM
         renderSaverLife(frameScale);
     } else if (saver == "stars") {
         renderSaverStars(frameScale);
+    } else if (saver == "warp") {
+        renderSaverWarp(frameScale);
     } else if (saver == "radar") {
         renderSaverRadar(frameScale);
     } else if (saver == "bounce") {
@@ -773,6 +776,72 @@ void DisplayManager::renderSaverStars(float speed) {
             _u8g2->drawBox(sx, sy, 2, 2);
         } else {
             _u8g2->drawPixel(sx, sy);
+        }
+    }
+}
+
+void DisplayManager::renderSaverWarp(float speed) {
+    // Hyperraum-Warp: jeder Stern zieht einen radialen Lichtstreifen nach aussen
+    const float dz = 3.8f * speed;
+    const float trailZ = 14.0f + 8.0f * min(1.5f, speed);
+
+    for (size_t i = 0; i < NUM_STARS; ++i) {
+        _stars[i].z -= dz;
+        if (_stars[i].z <= 4.0f) {
+            // Nicht genau im Zentrum spawnen, damit keine 1px-Punkte in der Mitte huepfen
+            float nx = static_cast<float>(random(-64, 65));
+            float ny = static_cast<float>(random(-32, 33));
+            if (fabsf(nx) < 6.0f && fabsf(ny) < 4.0f) {
+                nx = (nx < 0.0f) ? -10.0f : 10.0f;
+            }
+            _stars[i].x = nx;
+            _stars[i].y = ny;
+            _stars[i].z = static_cast<float>(random(75, 120));
+        }
+
+        const float zHead = _stars[i].z;
+        const float zTail = zHead + trailZ;
+
+        const float fx1 = 64.0f + (_stars[i].x * 58.0f) / zHead;
+        const float fy1 = 32.0f + (_stars[i].y * 58.0f) / zHead;
+        const float fx0 = 64.0f + (_stars[i].x * 58.0f) / zTail;
+        const float fy0 = 32.0f + (_stars[i].y * 58.0f) / zTail;
+
+        // Sobald der gesamte Strahl ausserhalb des sichtbaren Displays ist -> neu spawnen
+        if (fx0 < 0.0f || fx0 >= 128.0f || fy0 < 0.0f || fy0 >= 64.0f) {
+            float nx = static_cast<float>(random(-64, 65));
+            float ny = static_cast<float>(random(-32, 33));
+            if (fabsf(nx) < 6.0f && fabsf(ny) < 4.0f) {
+                nx = (nx < 0.0f) ? -10.0f : 10.0f;
+            }
+            _stars[i].x = nx;
+            _stars[i].y = ny;
+            _stars[i].z = static_cast<float>(random(80, 120));
+            continue;
+        }
+
+        // Kopf sauber entlang der Strahlrichtung auf [0..127] x [0..63] clippen
+        // (wichtig: U8g2 drawLine nutzt unsigned Koordinaten — negative Werte wuerden Querstriche erzeugen!)
+        float tClip = 1.0f;
+        const float dx = fx1 - fx0;
+        const float dy = fy1 - fy0;
+        if (fx1 < 0.0f && dx < -0.001f)   tClip = min(tClip, (0.0f - fx0) / dx);
+        if (fx1 > 127.0f && dx > 0.001f)  tClip = min(tClip, (127.0f - fx0) / dx);
+        if (fy1 < 0.0f && dy < -0.001f)   tClip = min(tClip, (0.0f - fy0) / dy);
+        if (fy1 > 63.0f && dy > 0.001f)   tClip = min(tClip, (63.0f - fy0) / dy);
+        if (tClip <= 0.0f) continue;
+
+        const int x0 = static_cast<int>(lroundf(fx0));
+        const int y0 = static_cast<int>(lroundf(fy0));
+        const int x1 = max(0, min(127, static_cast<int>(lroundf(fx0 + dx * tClip))));
+        const int y1 = max(0, min(63, static_cast<int>(lroundf(fy0 + dy * tClip))));
+
+        // Erst zeichnen, wenn der Strahl mindestens 2px lang ist (kein 1px-Zittern)
+        if (abs(x1 - x0) + abs(y1 - y0) >= 2) {
+            _u8g2->drawLine(x0, y0, x1, y1);
+            if (tClip >= 0.99f && zHead < 32.0f && x1 < 127 && y1 < 63) {
+                _u8g2->drawBox(x1, y1, 2, 2);
+            }
         }
     }
 }

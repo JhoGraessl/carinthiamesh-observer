@@ -260,10 +260,20 @@ String ConfigManager::normalizeScreensaver(const String& raw) {
     s.toLowerCase();
     if (s == "dotwave" || s == "terrain" || s == "torus" || s == "plasma" ||
         s == "eyes" || s == "matrix" || s == "life" ||
-        s == "stars" || s == "radar" || s == "bounce" || s == "off") {
+        s == "stars" || s == "warp" || s == "radar" || s == "bounce" || s == "off") {
         return s;
     }
     return "dotwave";
+}
+
+String ConfigManager::normalizeLedMode(const String& raw) {
+    String m = raw;
+    m.trim();
+    m.toLowerCase();
+    if (m == "fade" || m == "blink" || m == "off") {
+        return m;
+    }
+    return "fade";
 }
 
 float ConfigManager::normalizeScreensaverSpeed(float raw) {
@@ -301,6 +311,8 @@ String ConfigManager::toJson(bool includePrivateKey) const {
     doc["display_brightness"] = _config.displayBrightness;
     doc["display_flip"] = _config.displayFlip;
     doc["led_enabled"] = _config.ledEnabled;
+    doc["led_mode"] = _config.ledMode;
+    doc["led_brightness"] = _config.ledBrightness;
 
     doc["status_topic"] = _config.statusTopic;
     doc["packets_topic"] = _config.packetsTopic;
@@ -401,6 +413,15 @@ bool ConfigManager::fromJson(const String& jsonStr) {
     parsed.displayBrightness = static_cast<uint8_t>(rawBright);
     parsed.displayFlip = doc["display_flip"] | _config.displayFlip;
     parsed.ledEnabled = doc["led_enabled"] | _config.ledEnabled;
+    if (!doc["led_mode"].isNull()) {
+        parsed.ledMode = normalizeLedMode(doc["led_mode"] | "fade");
+    } else {
+        parsed.ledMode = parsed.ledEnabled ? _config.ledMode : String("off");
+    }
+    int rawLedBright = doc["led_brightness"] | static_cast<int>(_config.ledBrightness);
+    if (rawLedBright < 10) rawLedBright = 10;
+    if (rawLedBright > 255) rawLedBright = 255;
+    parsed.ledBrightness = static_cast<uint8_t>(rawLedBright);
 
     // Bestehendes Keypair beibehalten, wenn im API-Payload kein private_key mitgesendet wurde
     String incomingPriv = doc["private_key"] | "";
@@ -633,6 +654,13 @@ bool ConfigManager::mergeFromJson(const String& jsonStr, String& outError) {
     }
     if (!doc["display_flip"].isNull()) merged.displayFlip = doc["display_flip"] | false;
     if (!doc["led_enabled"].isNull()) merged.ledEnabled = doc["led_enabled"] | true;
+    if (!doc["led_mode"].isNull()) merged.ledMode = normalizeLedMode(doc["led_mode"] | "fade");
+    if (!doc["led_brightness"].isNull()) {
+        int lb = doc["led_brightness"] | 140;
+        if (lb < 10) lb = 10;
+        if (lb > 255) lb = 255;
+        merged.ledBrightness = static_cast<uint8_t>(lb);
+    }
 
     if (!doc["status_topic"].isNull()) {
         String t = doc["status_topic"] | "";

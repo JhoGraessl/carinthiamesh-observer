@@ -199,7 +199,7 @@ private:
     void processHealthStateMachine(unsigned long now);
     void handleHealthResponsePacket(const uint8_t* packet, size_t len, float rssi, float snr);
     void ledInit();
-    void ledSetRaw(bool on);
+    void ledSetPwm(uint8_t level);
     void ledLoop(unsigned long now);
     void sampleNoiseFloor(unsigned long now);
     void sampleObserverBattery(unsigned long now);
@@ -284,6 +284,10 @@ private:
 
     bool _ledActive = false;
     unsigned long _ledOffAtMs = 0;
+    unsigned long _ledPulseStartMs = 0;
+    unsigned long _ledFadeDurationMs = 240;
+    uint8_t _ledPulsePeak = 0;
+    uint8_t _ledLastDuty = 255;
 
     // Observer-eigene Telemetrie (Noise Floor & Akku-ADC)
     bool _hasNoiseFloor = false;

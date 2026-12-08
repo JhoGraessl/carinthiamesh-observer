@@ -51,6 +51,8 @@ struct ObserverConfig {
     uint8_t displayBrightness = 200;
     bool displayFlip = false;
     bool ledEnabled = true;
+    String ledMode = "fade";       // fade, blink, off
+    uint8_t ledBrightness = 140;   // 10..255 (PWM Max-Helligkeit)
 
     std::vector<RepeaterConfig> repeaters;
 };
@@ -93,6 +95,7 @@ private:
     static String normalizeTransport(const String& raw);
     static String normalizeWsPath(const String& raw);
     static String normalizeScreensaver(const String& raw);
+    static String normalizeLedMode(const String& raw);
     static float normalizeScreensaverSpeed(float raw);
     static String bytesToHex(const uint8_t* data, size_t len);
 
