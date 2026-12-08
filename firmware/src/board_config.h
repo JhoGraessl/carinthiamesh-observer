@@ -6,7 +6,7 @@
 //   -DBOARD_HELTEC_V3
 
 #ifndef FW_VERSION
-#define FW_VERSION "v0.4.0"
+#define FW_VERSION "v0.4.1"
 #endif
 
 #if !defined(BOARD_XIAO_ESP32S3) && !defined(BOARD_HELTEC_V3)

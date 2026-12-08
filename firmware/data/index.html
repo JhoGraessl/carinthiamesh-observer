@@ -715,7 +715,7 @@
             <div class="form-grid">
               <div>
                 <label for="cs-search">CoreScope Repeater suchen &amp; anklicken</label>
-                <input type="text" id="cs-search" placeholder="Tippen zum Filtern (Name oder PubKey)..." oninput="renderCoreScopeSuggestions()" onfocus="renderCoreScopeSuggestions()">
+                <input type="text" id="cs-search" placeholder="Tippen zum Filtern (Name oder PubKey)..." oninput="onCoreScopeSearchInput()" onfocus="renderCoreScopeSuggestions()">
               </div>
               <div style="display:flex; align-items:flex-end; gap:8px;">
                 <button type="button" class="btn btn-secondary" id="btn-cs-load" onclick="loadCoreScopeNodes()">Aus CoreScope laden</button>
@@ -1112,12 +1112,68 @@
     }
 
     /* CORESCOPE PICKER */
+    let coreScopeSearchTimer = null;
+    let coreScopeSearchAbort = null;
+    let coreScopeBaseEndpoint = '';
+
     function extractNodeList(json) {
       if (Array.isArray(json)) return json;
       if (json && Array.isArray(json.nodes)) return json.nodes;
       if (json && Array.isArray(json.data)) return json.data;
       if (json && Array.isArray(json.repeaters)) return json.repeaters;
       return [];
+    }
+
+    function mapCoreScopeNodes(list) {
+      return list
+        .map(n => ({
+          name: String(n.name || n.adv_name || n.label || '').trim(),
+          pubkey: String(n.pubkey || n.public_key || n.id || '').trim().toUpperCase(),
+          role: String(n.role !== undefined ? n.role : (n.type !== undefined ? n.type : (n.node_type || ''))).trim().toLowerCase()
+        }))
+        .filter(n => n.pubkey.length >= 16);
+    }
+
+    function appendQueryParams(baseUrl, params) {
+      const sep = baseUrl.includes('?') ? '&' : '?';
+      return baseUrl + sep + new URLSearchParams(params).toString();
+    }
+
+    async function fetchAllCoreScopeRepeaters(endpointUrl, statusEl) {
+      const pageSize = 500;
+      const maxPages = 10;
+      const byKey = new Map();
+      let offset = 0;
+
+      for (let page = 1; page <= maxPages; page++) {
+        statusEl.textContent = 'Lade Repeater von ' + endpointUrl + ' (Seite ' + page + (byKey.size ? ', ' + byKey.size + ' geladen' : '') + ')...';
+        const url = appendQueryParams(endpointUrl, {
+          role: 'repeater',
+          limit: String(pageSize),
+          offset: String(offset)
+        });
+        const res = await fetch(url, { mode: 'cors' });
+        if (!res.ok) {
+          throw new Error('HTTP ' + res.status + ' (' + endpointUrl + ')');
+        }
+        const json = await res.json();
+        const rawList = extractNodeList(json);
+        const mapped = mapCoreScopeNodes(rawList);
+        let added = 0;
+        for (const item of mapped) {
+          if (!byKey.has(item.pubkey)) {
+            byKey.set(item.pubkey, item);
+            added++;
+          }
+        }
+        const hasMore = Boolean(json && json.has_more === true);
+        if (!hasMore || rawList.length === 0 || added === 0) {
+          break;
+        }
+        offset += pageSize;
+      }
+
+      return Array.from(byKey.values());
     }
 
     async function loadCoreScopeNodes() {
@@ -1129,7 +1185,7 @@
 
       btn.disabled = true;
       btn.textContent = 'Lade...';
-      statusEl.textContent = 'Frage ' + baseUrl + ' ab...';
+      statusEl.textContent = 'Verbinde mit ' + baseUrl + '...';
 
       const candidates = (baseUrl.endsWith('.json') || baseUrl.includes('/nodes'))
         ? [baseUrl]
@@ -1141,19 +1197,42 @@
 
       for (const url of candidates) {
         try {
-          const res = await fetch(url, { mode: 'cors' });
-          if (!res.ok) {
-            lastErr = 'HTTP ' + res.status + ' (' + url + ')';
-            continue;
+          if (url.endsWith('.json')) {
+            const res = await fetch(url, { mode: 'cors' });
+            if (!res.ok) {
+              lastErr = 'HTTP ' + res.status + ' (' + url + ')';
+              continue;
+            }
+            const list = mapCoreScopeNodes(extractNodeList(await res.json()));
+            if (list.length > 0) {
+              loaded = list;
+              usedUrl = url;
+              break;
+            }
+            lastErr = 'Leere Node-Liste (' + url + ')';
+          } else {
+            const repeaters = await fetchAllCoreScopeRepeaters(url, statusEl);
+            if (repeaters.length > 0) {
+              loaded = repeaters;
+              usedUrl = url;
+              coreScopeBaseEndpoint = url;
+              break;
+            }
+            // Fallback falls ein alternativer Server ?role=repeater nicht kennt
+            const res = await fetch(appendQueryParams(url, { limit: '1000' }), { mode: 'cors' });
+            if (!res.ok) {
+              lastErr = 'HTTP ' + res.status + ' (' + url + ')';
+              continue;
+            }
+            const list = mapCoreScopeNodes(extractNodeList(await res.json()));
+            if (list.length > 0) {
+              loaded = list;
+              usedUrl = url;
+              coreScopeBaseEndpoint = url;
+              break;
+            }
+            lastErr = 'Leere Node-Liste (' + url + ')';
           }
-          const json = await res.json();
-          const list = extractNodeList(json);
-          if (list.length > 0) {
-            loaded = list;
-            usedUrl = url;
-            break;
-          }
-          lastErr = 'Leere Node-Liste (' + url + ')';
         } catch (err) {
           lastErr = (err.message || 'CORS / Netzwerkfehler') + ' (' + url + ')';
         }
@@ -1167,22 +1246,74 @@
         return;
       }
 
-      const mapped = loaded
-        .map(n => ({
-          name: String(n.name || n.adv_name || n.label || '').trim(),
-          pubkey: String(n.pubkey || n.public_key || n.id || '').trim().toUpperCase(),
-          role: String(n.role !== undefined ? n.role : (n.type !== undefined ? n.type : (n.node_type || ''))).trim().toLowerCase()
-        }))
-        .filter(n => n.pubkey.length >= 16);
-
-      const repeatersOnly = mapped.filter(n => n.role.includes('repeater') || n.role === 'rep' || n.role === '2');
-      coreScopeNodes = repeatersOnly.length > 0 ? repeatersOnly : mapped;
+      const repeatersOnly = loaded.filter(n => !n.role || n.role.includes('repeater') || n.role === 'rep' || n.role === '2');
+      coreScopeNodes = repeatersOnly.length > 0 ? repeatersOnly : loaded;
       coreScopeNodes.sort((a, b) => (a.name || a.pubkey).localeCompare(b.name || b.pubkey));
 
       statusEl.innerHTML =
-        '<span class="c-ok">' + coreScopeNodes.length + ' ' + (repeatersOnly.length > 0 ? 'Repeater' : 'Nodes') +
-        ' geladen</span> (' + mapped.length + ' gesamt von ' + escapeHtml(usedUrl) + '). Klicke auf einen Vorschlag zum Uebernehmen.';
+        '<span class="c-ok">' + coreScopeNodes.length + ' Repeater geladen</span> (' +
+        escapeHtml(usedUrl) + '). Suche nach Name oder Public Key und klicke zum Uebernehmen.';
       renderCoreScopeSuggestions();
+    }
+
+    function onCoreScopeSearchInput() {
+      renderCoreScopeSuggestions();
+      clearTimeout(coreScopeSearchTimer);
+
+      const q = (document.getElementById('cs-search').value || '').trim();
+      if (q.length < 2) {
+        if (coreScopeSearchAbort) {
+          coreScopeSearchAbort.abort();
+          coreScopeSearchAbort = null;
+        }
+        return;
+      }
+
+      // 250 ms Debounce fuer Live-Suche gegen die CoreScope-API (falls Cache leer oder keine lokalen Treffer)
+      coreScopeSearchTimer = setTimeout(async () => {
+        const qLower = q.toLowerCase();
+        const localHits = coreScopeNodes.filter(n =>
+          n.name.toLowerCase().includes(qLower) || n.pubkey.toLowerCase().includes(qLower)
+        );
+        const looksLikeHexKey = /^[0-9a-f]{4,}$/i.test(q);
+        if (coreScopeNodes.length > 0 && (localHits.length > 0 || looksLikeHexKey)) {
+          return;
+        }
+
+        const baseUrl = (document.getElementById('cfg-corescope-url').value || 'https://map.carinthiamesh.com')
+          .trim()
+          .replace(/\/+$/, '');
+        const endpoint = coreScopeBaseEndpoint || (baseUrl.includes('/nodes') ? baseUrl : (baseUrl + '/api/nodes'));
+        const statusEl = document.getElementById('cs-status');
+
+        if (coreScopeSearchAbort) coreScopeSearchAbort.abort();
+        coreScopeSearchAbort = new AbortController();
+
+        try {
+          statusEl.textContent = 'Suche "' + q + '" auf ' + endpoint + '...';
+          const url = appendQueryParams(endpoint, { role: 'repeater', search: q, limit: '50' });
+          const res = await fetch(url, { mode: 'cors', signal: coreScopeSearchAbort.signal });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const found = mapCoreScopeNodes(extractNodeList(await res.json()));
+          if (found.length > 0) {
+            const existing = new Set(coreScopeNodes.map(n => n.pubkey));
+            for (const item of found) {
+              if (!existing.has(item.pubkey)) {
+                coreScopeNodes.push(item);
+                existing.add(item.pubkey);
+              }
+            }
+            coreScopeNodes.sort((a, b) => (a.name || a.pubkey).localeCompare(b.name || b.pubkey));
+            statusEl.innerHTML = '<span class="c-ok">' + found.length + ' Treffer live gefunden</span> (' + coreScopeNodes.length + ' Repeater im Cache).';
+          } else {
+            statusEl.textContent = 'Keine Repeater fuer "' + q + '" gefunden (' + coreScopeNodes.length + ' geladen).';
+          }
+          renderCoreScopeSuggestions();
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+          statusEl.innerHTML = '<span class="c-err">Live-Suche fehlgeschlagen: ' + escapeHtml(err.message || 'Netzwerk-/CORS-Fehler') + '</span>';
+        }
+      }, 250);
     }
 
     function renderCoreScopeSuggestions() {
@@ -1194,17 +1325,17 @@
         return;
       }
 
-      const matches = coreScopeNodes
-        .filter(n => !q || n.name.toLowerCase().includes(q) || n.pubkey.toLowerCase().includes(q))
-        .slice(0, 30);
+      const allMatches = coreScopeNodes
+        .filter(n => !q || n.name.toLowerCase().includes(q) || n.pubkey.toLowerCase().includes(q));
+      const matches = allMatches.slice(0, 50);
 
       if (matches.length === 0) {
-        box.innerHTML = '<div class="picker-item" style="cursor:default; color:var(--text-muted);">Keine passenden Nodes gefunden.</div>';
+        box.innerHTML = '<div class="picker-item" style="cursor:default; color:var(--text-muted);">Keine passenden Repeater gefunden.</div>';
         box.classList.add('visible');
         return;
       }
 
-      box.innerHTML = matches.map((n, idx) => {
+      let html = matches.map((n) => {
         const shortKey = n.pubkey.slice(0, 12) + '...' + n.pubkey.slice(-6);
         return `
           <div class="picker-item" onclick="pickCoreScopeNode('${escapeHtml(n.pubkey)}', '${escapeHtml(n.name)}')">
@@ -1216,6 +1347,10 @@
           </div>
         `;
       }).join('');
+      if (allMatches.length > matches.length) {
+        html += `<div class="picker-item" style="cursor:default; color:var(--text-muted); justify-content:center;">Zeige ${matches.length} von ${allMatches.length} Treffern — bitte weiter eingrenzen.</div>`;
+      }
+      box.innerHTML = html;
       box.classList.add('visible');
     }
 
