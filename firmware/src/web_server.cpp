@@ -81,6 +81,10 @@ void ObserverWebServer::begin(const SystemStatusProvider& statusProvider) {
         handlePostReboot(request);
     });
 
+    _server.on("/api/shutdown", HTTP_POST, [this](AsyncWebServerRequest* request) {
+        handlePostShutdown(request);
+    });
+
     // Statische Dateien aus LittleFS ausliefern
     _server.serveStatic("/", LittleFS, "/").setDefaultFile("index.html");
 
@@ -369,5 +373,12 @@ void ObserverWebServer::handlePostReboot(AsyncWebServerRequest* request) {
     request->send(200, "application/json", "{\"status\":\"rebooting\",\"message\":\"Geraet startet neu...\"}");
     if (_statusProvider.requestReboot) {
         _statusProvider.requestReboot();
+    }
+}
+
+void ObserverWebServer::handlePostShutdown(AsyncWebServerRequest* request) {
+    request->send(200, "application/json", "{\"status\":\"shutting_down\",\"message\":\"Observer schaltet ab (Deep-Sleep). Zum Aufwecken PRG oder RST druecken.\"}");
+    if (_statusProvider.requestShutdown) {
+        _statusProvider.requestShutdown();
     }
 }

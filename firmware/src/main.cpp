@@ -5,6 +5,7 @@
 #include <esp_crt_bundle.h>
 #include <esp_idf_version.h>
 #include <esp_log.h>
+#include <esp_sleep.h>
 #include <mqtt_client.h>
 #include <time.h>
 
@@ -46,6 +47,8 @@ size_t mqttSlotCount = 0;
 bool isApMode = false;
 bool rebootScheduled = false;
 unsigned long rebootRequestedAtMs = 0;
+bool shutdownScheduled = false;
+unsigned long shutdownRequestedAtMs = 0;
 
 constexpr size_t MAX_SERIAL_LINE_BYTES = 16384;
 String serialLineBuf;
@@ -348,6 +351,30 @@ bool dispatchMqttPublish(MqttMsgKind kind, const String& topic, const String& pa
 uint8_t lastCpuUsagePct = 0;
 float lastChipTempC = 0.0f;
 
+void executeShutdown() {
+    Serial.println("[SYS] Fahre Observer herunter (Deep-Sleep)...");
+    Serial.flush();
+
+    stopAllMqttClients();
+    WiFi.disconnect(true, true);
+    WiFi.mode(WIFI_OFF);
+    loraHandler.sleep();
+    displayManager.shutdownDisplay();
+
+#if HAS_USER_BTN
+    // Falls ueber OLED-Menue (Long-Press auf PRG) ausgeloest: warten bis Taste losgelassen wurde,
+    // damit ext0 Wakeup nicht sofort wieder ausloest.
+    const unsigned long waitStart = millis();
+    while (digitalRead(BTN_PIN) == LOW && (millis() - waitStart) < 3000UL) {
+        delay(20);
+    }
+    delay(50);
+    esp_sleep_enable_ext0_wakeup(static_cast<gpio_num_t>(BTN_PIN), 0);
+#endif
+
+    esp_deep_sleep_start();
+}
+
 void handleSerialCommandLine(const String& rawLine) {
     String line = rawLine;
     line.trim();
@@ -382,6 +409,13 @@ void handleSerialCommandLine(const String& rawLine) {
         stopAllMqttClients();
         delay(100);
         ESP.restart();
+        return;
+    }
+
+    if (line == "CM_SHUTDOWN") {
+        Serial.println("CM_SHUTDOWN_OK");
+        Serial.flush();
+        executeShutdown();
         return;
     }
 
@@ -448,6 +482,10 @@ void setup() {
         rebootScheduled = true;
         rebootRequestedAtMs = millis();
     };
+    dispCb.onShutdown = []() {
+        shutdownScheduled = true;
+        shutdownRequestedAtMs = millis();
+    };
     displayManager.setCallbacks(dispCb);
     displayManager.begin(&configManager);
 
@@ -482,6 +520,10 @@ void setup() {
         rebootScheduled = true;
         rebootRequestedAtMs = millis();
     };
+    statusProvider.requestShutdown = []() {
+        shutdownScheduled = true;
+        shutdownRequestedAtMs = millis();
+    };
     statusProvider.onConfigSaved = []() {
         displayManager.applyConfig(configManager.getConfig());
     };
@@ -512,6 +554,10 @@ void loop() {
         stopAllMqttClients();
         delay(50);
         ESP.restart();
+    }
+
+    if (shutdownScheduled && (millis() - shutdownRequestedAtMs) >= 350UL) {
+        executeShutdown();
     }
 
     bool triggerStatusHeartbeat = false;

@@ -134,6 +134,7 @@ public:
     ~LoraHandler();
 
     bool begin();
+    void sleep();
     void setMqttCallbacks(MqttPublishFn publishFn, MqttConnectedFn connectedFn);
     void loop();
 

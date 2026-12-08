@@ -22,6 +22,7 @@ struct SystemStatusProvider {
     std::function<std::vector<BrokerStatusInfo>()> getBrokerStatuses;
     std::function<bool()> isNtpSynced;
     std::function<void()> requestReboot;
+    std::function<void()> requestShutdown;
     std::function<void()> onConfigSaved;
 };
 
@@ -48,6 +49,7 @@ private:
     void handlePostHealthTrigger(AsyncWebServerRequest* request);
     void handlePostHealthTriggerAll(AsyncWebServerRequest* request);
     void handlePostReboot(AsyncWebServerRequest* request);
+    void handlePostShutdown(AsyncWebServerRequest* request);
 
     ConfigManager& _configManager;
     LoraHandler& _loraHandler;

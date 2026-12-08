@@ -49,6 +49,7 @@ struct DisplaySnapshot {
 struct DisplayCallbacks {
     std::function<void()> onFetchAll;
     std::function<void()> onReboot;
+    std::function<void()> onShutdown;
 };
 
 #if HAS_DISPLAY
@@ -61,6 +62,7 @@ public:
     void setCallbacks(const DisplayCallbacks& callbacks);
     void applyConfig(const ObserverConfig& cfg);
     void showBootStatus(const char* line1, const char* line2 = nullptr);
+    void shutdownDisplay();
     void stepBootBreath();
     void loop(const DisplaySnapshot& data);
     bool isScreensaverActive() const { return _mode == Mode::SCREENSAVER; }
@@ -239,6 +241,7 @@ public:
     inline void setCallbacks(const DisplayCallbacks&) {}
     inline void applyConfig(const ObserverConfig&) {}
     inline void showBootStatus(const char*, const char* = nullptr) {}
+    inline void shutdownDisplay() {}
     inline void stepBootBreath() {}
     inline void loop(const DisplaySnapshot&) {}
     inline bool isScreensaverActive() const { return false; }

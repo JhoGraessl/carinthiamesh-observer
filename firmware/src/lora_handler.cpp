@@ -99,6 +99,16 @@ bool LoraHandler::begin() {
 #endif
 }
 
+void LoraHandler::sleep() {
+    _ledActive = false;
+    ledSetPwm(0);
+#ifndef MOCK_LORA
+    if (_radioReady && _radio) {
+        _radio->sleep(false);
+    }
+#endif
+}
+
 void LoraHandler::setMqttCallbacks(MqttPublishFn publishFn, MqttConnectedFn connectedFn) {
     _publishFn = std::move(publishFn);
     _connectedFn = std::move(connectedFn);

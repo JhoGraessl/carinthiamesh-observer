@@ -754,6 +754,7 @@
           <button type="submit" class="btn">Speichern</button>
           <button type="button" class="btn btn-secondary" onclick="loadConfig()">Verwerfen</button>
           <button type="button" class="btn btn-danger" onclick="rebootDevice()">Neu starten</button>
+          <button type="button" class="btn btn-danger" onclick="shutdownDevice()">Ausschalten</button>
         </div>
       </form>
     </div>
@@ -2083,6 +2084,17 @@
         showBanner('Neustart eingeleitet. Seite verbindet sich in wenigen Sekunden neu...', 'ok');
       } catch (err) {
         showBanner('Neustart angefordert.', 'ok');
+      }
+    }
+
+    async function shutdownDevice() {
+      if (!confirm('Observer wirklich ausschalten (Deep-Sleep)? Zum Aufwecken PRG- oder RST-Taste am Geraet druecken.')) return;
+      try {
+        const res = await fetch('/api/shutdown', { method: 'POST' });
+        const data = await res.json();
+        showBanner(data.message || 'Observer schaltet ab (Deep-Sleep).', 'ok');
+      } catch (err) {
+        showBanner('Abschalten angefordert (Deep-Sleep).', 'ok');
       }
     }
 

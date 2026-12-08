@@ -19,7 +19,7 @@ constexpr unsigned long BTN_DEBOUNCE_MS = 50UL;
 constexpr unsigned long SHORT_PRESS_MAX_MS = 700UL;
 constexpr unsigned long LONG_PRESS_MIN_MS = 800UL;
 constexpr uint8_t TOTAL_PAGES = 6;
-constexpr uint8_t MENU_ITEMS = 7;
+constexpr uint8_t MENU_ITEMS = 8;
 }  // namespace
 
 void DisplayManager::begin(ConfigManager* configManager) {
@@ -214,6 +214,32 @@ void DisplayManager::showBootStatus(const char* /*line1*/, const char* /*line2*/
     } else {
         renderBootScreenFrame();
     }
+}
+
+void DisplayManager::shutdownDisplay() {
+    if (!_initialized || !_u8g2) {
+        return;
+    }
+    _u8g2->clearBuffer();
+    _u8g2->setFont(u8g2_font_7x13B_tf);
+    _u8g2->drawStr(14, 28, "Shutting down");
+    _u8g2->setFont(u8g2_font_6x10_tf);
+    _u8g2->drawStr(16, 46, "PRG / RST = Wake");
+    _u8g2->sendBuffer();
+
+    delay(550);
+    // Weiches Ausblenden vor Deep-Sleep
+    const uint8_t startC = _currentBrightness;
+    for (int i = 10; i >= 0; --i) {
+        applyContrastSmooth(static_cast<uint8_t>((static_cast<uint16_t>(startC) * i) / 10U));
+        delay(22);
+    }
+    _u8g2->clearBuffer();
+    _u8g2->sendBuffer();
+    _u8g2->setPowerSave(1);
+    _powerSaveActive = true;
+    // Vext am Heltec V3 abschalten (HIGH = Aus) fuer minimalen Deep-Sleep-Strom
+    digitalWrite(VEXT_PIN, HIGH);
 }
 
 void DisplayManager::stepBootBreath() {
@@ -471,7 +497,14 @@ void DisplayManager::executeMenuAction(unsigned long now) {
             _mode = Mode::NORMAL;
             break;
 
-        case 6:  // Exit
+        case 6:  // Shutdown (Deep-Sleep)
+            if (_callbacks.onShutdown) {
+                _callbacks.onShutdown();
+            }
+            _mode = Mode::NORMAL;
+            break;
+
+        case 7:  // Exit
         default:
             _mode = Mode::NORMAL;
             _lastRenderMs = 0;
@@ -666,7 +699,8 @@ void DisplayManager::renderMenu() {
     items[3] = String("Flip 180: ") + ((cfg && cfg->displayFlip) ? "ON" : "OFF");
     items[4] = String("Bright: ") + brightnessLabel(cfg ? cfg->displayBrightness : 200);
     items[5] = "Reboot";
-    items[6] = "Exit";
+    items[6] = "Shutdown";
+    items[7] = "Exit";
 
     _u8g2->clearBuffer();
     _u8g2->setFont(u8g2_font_6x10_tf);
