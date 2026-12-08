@@ -8,7 +8,8 @@
 namespace {
 constexpr unsigned long PAGE_ROTATE_INTERVAL_MS = 10000UL;
 constexpr unsigned long RENDER_INTERVAL_MS = 1000UL;
-constexpr unsigned long SAVER_FRAME_INTERVAL_MS = 50UL;  // ~20 FPS
+constexpr unsigned long SAVER_FRAME_INTERVAL_MS = 20UL;  // ~50 FPS Ziel-Framerate
+constexpr uint32_t OLED_I2C_CLOCK_HZ = 800000UL;         // 800 kHz Fast-Mode Plus fuer fluessige Frames
 constexpr unsigned long MENU_TIMEOUT_MS = 15000UL;
 constexpr unsigned long BTN_DEBOUNCE_MS = 50UL;
 constexpr unsigned long SHORT_PRESS_MAX_MS = 700UL;
@@ -34,7 +35,7 @@ void DisplayManager::begin(ConfigManager* configManager) {
 
     // 3. I2C explizit auf OLED_SDA (17) / OLED_SCL (18) initialisieren
     Wire.begin(OLED_SDA, OLED_SCL);
-    Wire.setClock(400000);
+    Wire.setClock(OLED_I2C_CLOCK_HZ);
 
     // 4. Kurzer I2C-Diagnose-Scan fuer 0x3C und 0x3D
     uint8_t detectedAddr = OLED_ADDR;
@@ -57,6 +58,7 @@ void DisplayManager::begin(ConfigManager* configManager) {
     // 5. U8g2 mit U8X8_PIN_NONE initialisieren (Reset & Wire.begin bereits manuell erfolgt)
     _u8g2 = new U8G2_SSD1306_128X64_NONAME_F_HW_I2C(U8G2_R0, U8X8_PIN_NONE);
     _u8g2->setI2CAddress(detectedAddr << 1);
+    _u8g2->setBusClock(OLED_I2C_CLOCK_HZ);
     _u8g2->begin();
     _u8g2->setPowerSave(0);
     _u8g2->setContrast(200);
@@ -169,9 +171,10 @@ void DisplayManager::loop(const DisplaySnapshot& data) {
         if (data.apMode) {
             wakeFromScreensaver(now);
         } else {
-            if (now - _lastFrameMs >= SAVER_FRAME_INTERVAL_MS) {
+            const unsigned long elapsedMs = now - _lastFrameMs;
+            if (elapsedMs >= SAVER_FRAME_INTERVAL_MS) {
                 _lastFrameMs = now;
-                renderScreensaver(now);
+                renderScreensaver(now, elapsedMs);
             }
             return;
         }
@@ -439,7 +442,7 @@ float DisplayManager::getScreensaverSpeed() const {
     return sp;
 }
 
-void DisplayManager::renderScreensaver(unsigned long now) {
+void DisplayManager::renderScreensaver(unsigned long now, unsigned long elapsedMs) {
     const String saver = _configManager ? _configManager->getConfig().displayScreensaver : String("dotwave");
     if (saver == "off") {
         if (!_powerSaveActive) {
@@ -450,28 +453,32 @@ void DisplayManager::renderScreensaver(unsigned long now) {
     }
 
     const float speed = getScreensaverSpeed();
+    // Zeitbasierte Skalierung (Basis = 50ms/Frame), damit Animationen bei 40-50 FPS
+    // exakt gleich ruhig laufen, aber deutlich fluessiger interpolieren.
+    const unsigned long clampedElapsed = min(100UL, max(10UL, elapsedMs));
+    const float frameScale = (static_cast<float>(clampedElapsed) / 50.0f) * speed;
 
     _u8g2->clearBuffer();
     if (saver == "terrain") {
-        renderSaverTerrain(speed);
+        renderSaverTerrain(frameScale);
     } else if (saver == "torus") {
-        renderSaverTorus(speed);
+        renderSaverTorus(frameScale);
     } else if (saver == "plasma") {
-        renderSaverPlasma(speed);
+        renderSaverPlasma(frameScale);
     } else if (saver == "eyes") {
-        renderSaverEyes(now, speed);
+        renderSaverEyes(now, frameScale, speed);
     } else if (saver == "matrix") {
-        renderSaverMatrix(speed);
+        renderSaverMatrix(frameScale);
     } else if (saver == "life") {
-        renderSaverLife(speed);
+        renderSaverLife(frameScale);
     } else if (saver == "stars") {
-        renderSaverStars(speed);
+        renderSaverStars(frameScale);
     } else if (saver == "radar") {
-        renderSaverRadar(speed);
+        renderSaverRadar(frameScale);
     } else if (saver == "bounce") {
-        renderSaverBounce(speed);
+        renderSaverBounce(frameScale);
     } else {
-        renderSaverDotwave(speed);
+        renderSaverDotwave(frameScale);
     }
     _u8g2->sendBuffer();
 }
@@ -776,14 +783,14 @@ void DisplayManager::renderSaverPlasma(float speed) {
     }
 }
 
-void DisplayManager::renderSaverEyes(unsigned long now, float speed) {
+void DisplayManager::renderSaverEyes(unsigned long now, float frameScale, float speed) {
     const float invSpeed = 1.0f / max(0.2f, speed);
     if (_eyeNextLookMs == 0 || now >= _eyeNextLookMs) {
         static constexpr float LOOK_TARGETS[3] = {-12.0f, 0.0f, 12.0f};
         _eyeTargetX = LOOK_TARGETS[random(0, 3)];
         _eyeNextLookMs = now + static_cast<unsigned long>(static_cast<float>(random(1800, 4200)) * invSpeed);
     }
-    const float lerpFactor = min(0.6f, 0.25f * speed);
+    const float lerpFactor = min(0.6f, 0.25f * frameScale);
     _eyeLookX += (_eyeTargetX - _eyeLookX) * lerpFactor;
 
     if (_eyeBlinkStep == 0 && (_eyeNextBlinkMs == 0 || now >= _eyeNextBlinkMs)) {
@@ -802,7 +809,7 @@ void DisplayManager::renderSaverEyes(unsigned long now, float speed) {
     } else if (_eyeBlinkStep > 0) {
         static constexpr int BLINK_H[6] = {18, 8, 2, 2, 10, 20};
         eyeH = BLINK_H[_eyeBlinkStep - 1];
-        _eyeBlinkProgress += speed;
+        _eyeBlinkProgress += frameScale;
         while (_eyeBlinkProgress >= 1.0f) {
             _eyeBlinkProgress -= 1.0f;
             _eyeBlinkStep++;

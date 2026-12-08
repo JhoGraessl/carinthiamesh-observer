@@ -90,7 +90,7 @@ private:
 
     void renderNormal(const DisplaySnapshot& data);
     void renderMenu();
-    void renderScreensaver(unsigned long now);
+    void renderScreensaver(unsigned long now, unsigned long elapsedMs);
     float getScreensaverSpeed() const;
     void renderSaverDotwave(float speed);
     void renderSaverTerrain(float speed);
@@ -99,7 +99,7 @@ private:
     void renderSaverStars(float speed);
     void renderSaverRadar(float speed);
     void renderSaverBounce(float speed);
-    void renderSaverEyes(unsigned long now, float speed);
+    void renderSaverEyes(unsigned long now, float frameScale, float speed);
     void renderSaverMatrix(float speed);
     void renderSaverLife(float speed);
 
