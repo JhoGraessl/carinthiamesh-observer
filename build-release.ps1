@@ -48,6 +48,9 @@ $DistDir = Join-Path $RepoRoot "dist"
 if (-not (Test-Path $DistDir)) {
     New-Item -ItemType Directory -Path $DistDir | Out-Null
 }
+# Alte Binaries aus dist/ entfernen, damit keine veralteten Versionen hochgeladen werden
+Remove-Item -Path (Join-Path $DistDir "*.bin") -ErrorAction SilentlyContinue
+Write-Host "[INFO] Ordner dist/ bereinigt." -ForegroundColor Cyan
 
 $Envs = @("heltec_v3", "xiao_esp32s3")
 
@@ -66,9 +69,15 @@ try {
         $MovedConfig = $true
     }
 
-    $env:PLATFORMIO_BUILD_FLAGS = "-DFW_VERSION=\`"$Version\`""
+    $FwFlag = "-DFW_VERSION=\`"$Version\`""
+    if ([string]::IsNullOrWhiteSpace($PrevBuildFlags)) {
+        $env:PLATFORMIO_BUILD_FLAGS = $FwFlag
+    } else {
+        $env:PLATFORMIO_BUILD_FLAGS = "$PrevBuildFlags $FwFlag"
+    }
     Write-Host "==================================================" -ForegroundColor Cyan
     Write-Host "  CarinthiaMesh Observer Release Build: $Version" -ForegroundColor Cyan
+    Write-Host "  PLATFORMIO_BUILD_FLAGS: $($env:PLATFORMIO_BUILD_FLAGS)" -ForegroundColor Cyan
     Write-Host "==================================================" -ForegroundColor Cyan
 
     foreach ($TargetEnv in $Envs) {
@@ -92,7 +101,7 @@ from pathlib import Path
 pio_exe, esptool_py, pio_env, version, dist_dir = sys.argv[1:6]
 build_dir = Path("firmware/.pio/build") / pio_env
 
-# idedata abfragen fuer exakte bootloader/boot_app0 Pfade und Offsets
+# idedata abfragen fuer exakte bootloader/boot_app0/application Pfade und Offsets
 raw = subprocess.check_output(
     [pio_exe, "run", "-d", "firmware", "-e", pio_env, "-t", "idedata"],
     text=True,
@@ -106,11 +115,14 @@ for line in raw.splitlines():
         break
 
 flash_images = {}
-if ide and "extra" in ide and "flash_images" in ide["extra"]:
-    for item in ide["extra"]["flash_images"]:
+app_off_from_ide = 0x10000
+if ide and "extra" in ide:
+    for item in ide["extra"].get("flash_images", []):
         flash_images[int(item["offset"], 16)] = Path(item["path"])
+    if "application_offset" in ide["extra"]:
+        app_off_from_ide = int(ide["extra"]["application_offset"], 16)
 
-# Fallback auf Standard-Pfade falls nicht in idedata
+# Alle 5 Teile sicher aufloesen
 bootloader = flash_images.get(0x0, build_dir / "bootloader.bin")
 partitions = flash_images.get(0x8000, build_dir / "partitions.bin")
 boot_app0 = flash_images.get(
@@ -127,7 +139,7 @@ for p in (bootloader, partitions, boot_app0, firmware, littlefs):
 # Exakte Offsets aus partitions.bin lesen
 part_bytes = partitions.read_bytes()
 otadata_off = 0xE000
-app0_off = 0x10000
+app0_off = app_off_from_ide
 littlefs_off = None
 
 for i in range(0, len(part_bytes), 32):
@@ -147,23 +159,51 @@ for i in range(0, len(part_bytes), 32):
 if littlefs_off is None:
     raise RuntimeError("SPIFFS/LittleFS-Partition in partitions.bin nicht gefunden")
 
+flash_mode = "dio"
+flash_freq = "80m"
+flash_size = "8MB"
+
+parts = [
+    (0x0, bootloader),
+    (0x8000, partitions),
+    (otadata_off, boot_app0),
+    (app0_off, firmware),
+    (littlefs_off, littlefs),
+]
+parts.sort(key=lambda item: item[0])
+
+# Segment-Ueberschneidungen und 8MB-Flash-Grenze pruefen
+flash_limit = 8 * 1024 * 1024
+print(f"[FLASH] chip=esp32s3  flash_mode={flash_mode}  flash_freq={flash_freq}  flash_size={flash_size}")
+for idx, (off, path) in enumerate(parts):
+    sz = path.stat().st_size
+    end = off + sz
+    print(f"        0x{off:06x}..0x{end:06x} ({sz:>8d} B) : {path.name} -> {path}")
+    if end > flash_limit:
+        raise RuntimeError(f"Segment {path.name} ueberschreitet 8MB Flash-Grenze (end=0x{end:x})")
+    if idx + 1 < len(parts):
+        next_off, next_path = parts[idx + 1]
+        if end > next_off:
+            raise RuntimeError(
+                f"Segment-Ueberschneidung: {path.name} (0x{off:x}..0x{end:x}) "
+                f"ueberlappt {next_path.name} (ab 0x{next_off:x})"
+            )
+
 out_bin = Path(dist_dir) / f"carinthiamesh-observer-{pio_env}-{version}.bin"
 cmd = [
     sys.executable,
     esptool_py,
     "--chip", "esp32s3",
     "merge_bin",
+    "--flash_mode", flash_mode,
+    "--flash_freq", flash_freq,
+    "--flash_size", flash_size,
     "-o", str(out_bin),
-    "--flash_mode", "dio",
-    "--flash_freq", "80m",
-    "--flash_size", "8MB",
-    "0x0", str(bootloader),
-    "0x8000", str(partitions),
-    hex(otadata_off), str(boot_app0),
-    hex(app0_off), str(firmware),
-    hex(littlefs_off), str(littlefs),
 ]
-print("[MERGE]", " ".join(cmd))
+for off, path in parts:
+    cmd.extend([hex(off), str(path)])
+
+print("[CMD]", " ".join(f'"{c}"' if " " in c else c for c in cmd))
 subprocess.run(cmd, check=True)
 size_mb = out_bin.stat().st_size / (1024 * 1024)
 print(f"[OK] {out_bin} ({out_bin.stat().st_size} Bytes / {size_mb:.2f} MB)")
