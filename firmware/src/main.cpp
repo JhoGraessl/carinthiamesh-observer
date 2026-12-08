@@ -345,6 +345,9 @@ bool dispatchMqttPublish(MqttMsgKind kind, const String& topic, const String& pa
     return false;
 }
 
+uint8_t lastCpuUsagePct = 0;
+float lastChipTempC = 0.0f;
+
 void handleSerialCommandLine(const String& rawLine) {
     String line = rawLine;
     line.trim();
@@ -356,6 +359,20 @@ void handleSerialCommandLine(const String& rawLine) {
         Serial.println("CM_CFG_BEGIN");
         Serial.println(configManager.toJson(true));
         Serial.println("CM_CFG_END");
+        return;
+    }
+
+    if (line == "CM_STATS") {
+        const auto& cfg = configManager.getConfig();
+        Serial.printf("CM_STATS {\"cpu_pct\":%u,\"temp_c\":%.1f,\"free_heap_kb\":%lu,\"total_heap_kb\":%lu,\"ap_mode\":%s,\"saver_active\":%s,\"saver\":\"%s\",\"frame_us\":%lu}\n",
+                      static_cast<unsigned>(lastCpuUsagePct),
+                      lastChipTempC,
+                      static_cast<unsigned long>(ESP.getFreeHeap() / 1024UL),
+                      static_cast<unsigned long>(ESP.getHeapSize() / 1024UL),
+                      isApMode ? "true" : "false",
+                      displayManager.isScreensaverActive() ? "true" : "false",
+                      cfg.displayScreensaver.c_str(),
+                      static_cast<unsigned long>(displayManager.getLastFrameUs()));
         return;
     }
 
@@ -481,8 +498,6 @@ void setup() {
 void loop() {
     static uint64_t cpuWindowStartUs = 0;
     static uint64_t cpuBusyAccumUs = 0;
-    static uint8_t cpuUsagePct = 0;
-    static float chipTempC = 0.0f;
     static unsigned long lastTempSampleMs = 0;
 
     const uint64_t loopStartUs = esp_timer_get_time();
@@ -536,8 +551,8 @@ void loop() {
     snap.uptimeS = static_cast<uint32_t>(millis() / 1000UL);
     snap.freeHeapKb = ESP.getFreeHeap() / 1024UL;
     snap.totalHeapKb = ESP.getHeapSize() / 1024UL;
-    snap.cpuUsagePct = cpuUsagePct;
-    snap.chipTempC = chipTempC;
+    snap.cpuUsagePct = lastCpuUsagePct;
+    snap.chipTempC = lastChipTempC;
     snap.rxPackets = loraHandler.getPacketsReceived();
     snap.nodeName = configManager.getConfig().nodeName;
     snap.iata = configManager.getConfig().iata;
@@ -570,7 +585,7 @@ void loop() {
     const unsigned long nowMs = millis();
     if (lastTempSampleMs == 0 || (nowMs - lastTempSampleMs) >= 5000UL) {
         lastTempSampleMs = nowMs;
-        chipTempC = temperatureRead();
+        lastChipTempC = temperatureRead();
     }
 
     // Echte Loop-CPU-Auslastung (Busy-Zeit vs. 1s Messfenster)
@@ -580,7 +595,7 @@ void loop() {
     if (windowElapsedUs >= 1000000ULL) {
         uint64_t pct = (cpuBusyAccumUs * 100ULL) / windowElapsedUs;
         if (pct > 100ULL) pct = 100ULL;
-        cpuUsagePct = static_cast<uint8_t>(pct);
+        lastCpuUsagePct = static_cast<uint8_t>(pct);
         cpuBusyAccumUs = 0;
         cpuWindowStartUs = loopEndUs;
     }

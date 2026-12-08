@@ -9,7 +9,7 @@
 namespace {
 constexpr unsigned long PAGE_ROTATE_INTERVAL_MS = 10000UL;
 constexpr unsigned long RENDER_INTERVAL_MS = 1000UL;
-constexpr unsigned long SAVER_FRAME_INTERVAL_MS = 20UL;  // ~50 FPS Ziel-Framerate
+constexpr unsigned long SAVER_FRAME_INTERVAL_MS = 33UL;  // ~30 FPS (fluessig bei ~55% Core-1-Last)
 constexpr uint32_t OLED_I2C_CLOCK_HZ = 800000UL;         // 800 kHz Fast-Mode Plus fuer fluessige Frames
 constexpr unsigned long FADE_DURATION_MS = 200UL;        // Weicher Fade-Out / Fade-In (je 200 ms)
 constexpr unsigned long FADE_HOLD_BLACK_MS = 50UL;       // Kurze 50 ms Schwarzpause zwischen den Screens
@@ -293,7 +293,9 @@ void DisplayManager::loop(const DisplaySnapshot& data) {
             const unsigned long elapsedMs = now - _lastFrameMs;
             if (elapsedMs >= SAVER_FRAME_INTERVAL_MS) {
                 _lastFrameMs = now;
+                const uint64_t t0 = esp_timer_get_time();
                 renderScreensaver(now, elapsedMs);
+                _lastFrameUs = static_cast<uint32_t>(esp_timer_get_time() - t0);
             }
             return;
         }
@@ -605,7 +607,6 @@ void DisplayManager::stepFade(unsigned long now, const DisplaySnapshot& data) {
             } else {
                 _mode = _pendingMode;
                 _currentPage = _pendingPage;
-                _lastActivityMs = now;
                 _lastPageSwitchMs = now;
                 _lastRenderMs = now;
                 if (_powerSaveActive) {

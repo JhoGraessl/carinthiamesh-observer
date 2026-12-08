@@ -63,6 +63,8 @@ public:
     void showBootStatus(const char* line1, const char* line2 = nullptr);
     void stepBootBreath();
     void loop(const DisplaySnapshot& data);
+    bool isScreensaverActive() const { return _mode == Mode::SCREENSAVER; }
+    uint32_t getLastFrameUs() const { return _lastFrameUs; }
 
 private:
     enum class Mode {
@@ -175,6 +177,7 @@ private:
     unsigned long _lastPageSwitchMs = 0;
     unsigned long _lastRenderMs = 0;
     unsigned long _lastFrameMs = 0;
+    uint32_t _lastFrameUs = 0;
 
     // Button debounce & short/long press tracking
     bool _lastBtnReading = true;
@@ -237,6 +240,8 @@ public:
     inline void showBootStatus(const char*, const char* = nullptr) {}
     inline void stepBootBreath() {}
     inline void loop(const DisplaySnapshot&) {}
+    inline bool isScreensaverActive() const { return false; }
+    inline uint32_t getLastFrameUs() const { return 0; }
 };
 
 #endif
