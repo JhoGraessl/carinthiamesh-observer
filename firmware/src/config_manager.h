@@ -47,6 +47,7 @@ struct ObserverConfig {
     bool displayAutorotate = false;
     uint16_t displayIdleTimeoutS = 60;
     String displayScreensaver = "dotwave";
+    float screensaverSpeed = 0.5f;
     uint8_t displayBrightness = 200;
     bool displayFlip = false;
     bool ledEnabled = true;
@@ -92,6 +93,7 @@ private:
     static String normalizeTransport(const String& raw);
     static String normalizeWsPath(const String& raw);
     static String normalizeScreensaver(const String& raw);
+    static float normalizeScreensaverSpeed(float raw);
     static String bytesToHex(const uint8_t* data, size_t len);
 
     ObserverConfig _config;

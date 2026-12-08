@@ -110,6 +110,8 @@ struct ResponseHeaderInfo {
     uint8_t routeType = 0;
     size_t hashSize = 1;
     size_t hopCount = 0;
+    size_t pathOffset = 0;
+    size_t pathByteLen = 0;
     uint8_t destHash = 0;
     uint8_t srcHash = 0;
     size_t encOffset = 0;

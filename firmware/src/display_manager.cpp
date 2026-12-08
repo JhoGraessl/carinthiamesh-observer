@@ -431,6 +431,14 @@ void DisplayManager::renderMenu() {
     _u8g2->sendBuffer();
 }
 
+float DisplayManager::getScreensaverSpeed() const {
+    float sp = _configManager ? _configManager->getConfig().screensaverSpeed : 0.5f;
+    if (isnan(sp) || isinf(sp) || sp <= 0.0f) return 0.5f;
+    if (sp < 0.2f) return 0.2f;
+    if (sp > 2.0f) return 2.0f;
+    return sp;
+}
+
 void DisplayManager::renderScreensaver(unsigned long now) {
     const String saver = _configManager ? _configManager->getConfig().displayScreensaver : String("dotwave");
     if (saver == "off") {
@@ -441,27 +449,29 @@ void DisplayManager::renderScreensaver(unsigned long now) {
         return;
     }
 
+    const float speed = getScreensaverSpeed();
+
     _u8g2->clearBuffer();
     if (saver == "terrain") {
-        renderSaverTerrain();
+        renderSaverTerrain(speed);
     } else if (saver == "torus") {
-        renderSaverTorus();
+        renderSaverTorus(speed);
     } else if (saver == "plasma") {
-        renderSaverPlasma();
+        renderSaverPlasma(speed);
     } else if (saver == "eyes") {
-        renderSaverEyes(now);
+        renderSaverEyes(now, speed);
     } else if (saver == "matrix") {
-        renderSaverMatrix();
+        renderSaverMatrix(speed);
     } else if (saver == "life") {
-        renderSaverLife();
+        renderSaverLife(speed);
     } else if (saver == "stars") {
-        renderSaverStars();
+        renderSaverStars(speed);
     } else if (saver == "radar") {
-        renderSaverRadar();
+        renderSaverRadar(speed);
     } else if (saver == "bounce") {
-        renderSaverBounce();
+        renderSaverBounce(speed);
     } else {
-        renderSaverDotwave();
+        renderSaverDotwave(speed);
     }
     _u8g2->sendBuffer();
 }
@@ -474,9 +484,9 @@ void DisplayManager::initStars() {
     }
 }
 
-void DisplayManager::renderSaverStars() {
+void DisplayManager::renderSaverStars(float speed) {
     for (size_t i = 0; i < NUM_STARS; ++i) {
-        _stars[i].z -= 3.2f;
+        _stars[i].z -= 3.2f * speed;
         if (_stars[i].z <= 2.0f) {
             _stars[i].x = static_cast<float>(random(-64, 64));
             _stars[i].y = static_cast<float>(random(-32, 32));
@@ -507,7 +517,7 @@ void DisplayManager::initRadar() {
     }
 }
 
-void DisplayManager::renderSaverRadar() {
+void DisplayManager::renderSaverRadar(float speed) {
     constexpr int cx = 64;
     constexpr int cy = 32;
 
@@ -517,7 +527,7 @@ void DisplayManager::renderSaverRadar() {
     _u8g2->drawHLine(cx - 30, cy, 61);
     _u8g2->drawVLine(cx, cy - 30, 61);
 
-    _radarAngle += 0.14f;
+    _radarAngle += 0.14f * speed;
     if (_radarAngle >= 6.28318f) {
         _radarAngle -= 6.28318f;
     }
@@ -526,22 +536,24 @@ void DisplayManager::renderSaverRadar() {
     int ey = cy + static_cast<int>(sinf(_radarAngle) * 30.0f);
     _u8g2->drawLine(cx, cy, ex, ey);
 
+    const float hitBand = max(0.10f, 0.18f * speed);
     for (size_t i = 0; i < NUM_PINGS; ++i) {
         float diff = fabsf(_radarAngle - _pings[i].angle);
         if (diff > 3.14159f) diff = 6.28318f - diff;
-        if (diff < 0.18f) {
-            _pings[i].intensity = 18;
-        } else if (_pings[i].intensity > 0) {
-            _pings[i].intensity--;
-            if (_pings[i].intensity == 0) {
+        if (diff < hitBand) {
+            _pings[i].intensity = 18.0f;
+        } else if (_pings[i].intensity > 0.0f) {
+            _pings[i].intensity -= speed;
+            if (_pings[i].intensity <= 0.0f) {
+                _pings[i].intensity = 0.0f;
                 _pings[i].angle = static_cast<float>(random(0, 628)) / 100.0f;
                 _pings[i].radius = static_cast<float>(random(8, 28));
             }
         }
-        if (_pings[i].intensity > 0) {
+        if (_pings[i].intensity > 0.0f) {
             int px = cx + static_cast<int>(cosf(_pings[i].angle) * _pings[i].radius);
             int py = cy + static_cast<int>(sinf(_pings[i].angle) * _pings[i].radius);
-            if (_pings[i].intensity > 8) {
+            if (_pings[i].intensity > 8.0f) {
                 _u8g2->drawDisc(px, py, 2);
             } else {
                 _u8g2->drawPixel(px, py);
@@ -550,12 +562,12 @@ void DisplayManager::renderSaverRadar() {
     }
 }
 
-void DisplayManager::renderSaverBounce() {
+void DisplayManager::renderSaverBounce(float speed) {
     constexpr float boxW = 78.0f;
     constexpr float boxH = 20.0f;
 
-    _bounceX += _bounceVx;
-    _bounceY += _bounceVy;
+    _bounceX += _bounceVx * speed;
+    _bounceY += _bounceVy * speed;
 
     if (_bounceX <= 0.0f) { _bounceX = 0.0f; _bounceVx = -_bounceVx; }
     if (_bounceX + boxW >= 127.0f) { _bounceX = 127.0f - boxW; _bounceVx = -_bounceVx; }
@@ -581,9 +593,9 @@ void DisplayManager::renderSaverBounce() {
     _u8g2->drawStr(x, y + 19, tbuf);
 }
 
-void DisplayManager::renderSaverDotwave() {
+void DisplayManager::renderSaverDotwave(float speed) {
     // Endlose 3D-Perspektiv-Dot-Wave ohne sichtbare Raender links/rechts/unten
-    _animTime += 0.11f;
+    _animTime += 0.11f * speed;
     constexpr float zStep = 0.58f;
     const float zScroll = fmodf(_animTime * 0.9f, zStep);
 
@@ -617,9 +629,9 @@ void DisplayManager::renderSaverDotwave() {
     }
 }
 
-void DisplayManager::renderSaverTerrain() {
+void DisplayManager::renderSaverTerrain(float speed) {
     // Endloser 3D-Flug ueber Gebirgslandschaft mit Front-to-Back Hidden-Line-Occlusion
-    _animTime += 0.18f;
+    _animTime += 0.18f * speed;
     int8_t horizon[128];
     for (int i = 0; i < 128; ++i) horizon[i] = 64;
 
@@ -669,7 +681,7 @@ void DisplayManager::renderSaverTerrain() {
     }
 }
 
-void DisplayManager::renderSaverTorus() {
+void DisplayManager::renderSaverTorus(float speed) {
     // Rotierender 3D-Torus (Donut) mit 128x64 Z-Buffer & 4x4 Bayer-Dithering
     static constexpr uint8_t BAYER4[4][4] = {
         { 0,  8,  2, 10},
@@ -679,8 +691,8 @@ void DisplayManager::renderSaverTorus() {
     };
 
     memset(_zbuf, 0, sizeof(_zbuf));
-    _torusA += 0.07f;
-    _torusB += 0.045f;
+    _torusA += 0.07f * speed;
+    _torusB += 0.045f * speed;
 
     const float sinA = sinf(_torusA), cosA = cosf(_torusA);
     const float sinB = sinf(_torusB), cosB = cosf(_torusB);
@@ -715,7 +727,7 @@ void DisplayManager::renderSaverTorus() {
     }
 }
 
-void DisplayManager::renderSaverPlasma() {
+void DisplayManager::renderSaverPlasma(float speed) {
     // Gerichteter, ausgeduennter 2D-Plasma-Shader mit 256-Byte-Sinus-LUT & 4x4-Bayer-Dithering
     static int8_t sinLut[256];
     static bool lutInit = false;
@@ -733,7 +745,7 @@ void DisplayManager::renderSaverPlasma() {
         {15,  7, 13,  5}
     };
 
-    _animTime += 1.0f;
+    _animTime += 1.0f * speed;
     // Ruhige, gerichtete Drift quer ueber das Display (X + leichtes Y)
     const uint8_t driftX = static_cast<uint8_t>(static_cast<uint32_t>(_animTime * 2.4f) & 0xFF);
     const uint8_t driftY = static_cast<uint8_t>(static_cast<uint32_t>(_animTime * 0.85f) & 0xFF);
@@ -764,17 +776,20 @@ void DisplayManager::renderSaverPlasma() {
     }
 }
 
-void DisplayManager::renderSaverEyes(unsigned long now) {
+void DisplayManager::renderSaverEyes(unsigned long now, float speed) {
+    const float invSpeed = 1.0f / max(0.2f, speed);
     if (_eyeNextLookMs == 0 || now >= _eyeNextLookMs) {
         static constexpr float LOOK_TARGETS[3] = {-12.0f, 0.0f, 12.0f};
         _eyeTargetX = LOOK_TARGETS[random(0, 3)];
-        _eyeNextLookMs = now + static_cast<unsigned long>(random(1800, 4200));
+        _eyeNextLookMs = now + static_cast<unsigned long>(static_cast<float>(random(1800, 4200)) * invSpeed);
     }
-    _eyeLookX += (_eyeTargetX - _eyeLookX) * 0.25f;
+    const float lerpFactor = min(0.6f, 0.25f * speed);
+    _eyeLookX += (_eyeTargetX - _eyeLookX) * lerpFactor;
 
     if (_eyeBlinkStep == 0 && (_eyeNextBlinkMs == 0 || now >= _eyeNextBlinkMs)) {
         _eyeBlinkStep = 1;
-        _eyeNextBlinkMs = now + static_cast<unsigned long>(random(2500, 6000));
+        _eyeBlinkProgress = 0.0f;
+        _eyeNextBlinkMs = now + static_cast<unsigned long>(static_cast<float>(random(2500, 6000)) * invSpeed);
     }
 
     int eyeH = 26;
@@ -787,9 +802,15 @@ void DisplayManager::renderSaverEyes(unsigned long now) {
     } else if (_eyeBlinkStep > 0) {
         static constexpr int BLINK_H[6] = {18, 8, 2, 2, 10, 20};
         eyeH = BLINK_H[_eyeBlinkStep - 1];
-        _eyeBlinkStep++;
-        if (_eyeBlinkStep > 6) {
-            _eyeBlinkStep = 0;
+        _eyeBlinkProgress += speed;
+        while (_eyeBlinkProgress >= 1.0f) {
+            _eyeBlinkProgress -= 1.0f;
+            _eyeBlinkStep++;
+            if (_eyeBlinkStep > 6) {
+                _eyeBlinkStep = 0;
+                _eyeBlinkProgress = 0.0f;
+                break;
+            }
         }
     }
 
@@ -820,9 +841,9 @@ void DisplayManager::initMatrix() {
     }
 }
 
-void DisplayManager::renderSaverMatrix() {
+void DisplayManager::renderSaverMatrix(float speed) {
     for (size_t i = 0; i < MATRIX_COLS; ++i) {
-        _matrix[i].y += _matrix[i].speed;
+        _matrix[i].y += _matrix[i].speed * speed;
         if (_matrix[i].y - _matrix[i].len > 66.0f) {
             _matrix[i].y = static_cast<float>(random(-24, -4));
             _matrix[i].speed = 1.6f + static_cast<float>(random(0, 24)) / 10.0f;
@@ -878,48 +899,63 @@ void DisplayManager::seedLife() {
     _lifeStallCount = 0;
 }
 
-void DisplayManager::renderSaverLife() {
-    memset(_lifeNext, 0, sizeof(_lifeNext));
-    uint32_t hash = 2166136261UL;
-    uint16_t aliveCount = 0;
-
+void DisplayManager::renderSaverLife(float speed) {
+    // Aktuelles Grid zeichnen
     for (int y = 0; y < LIFE_H; ++y) {
         for (int x = 0; x < LIFE_W; ++x) {
-            bool cur = lifeGet(_lifeGrid, x, y);
-            if (cur) {
+            if (lifeGet(_lifeGrid, x, y)) {
                 _u8g2->drawBox(x * 2, y * 2, 2, 2);
-                aliveCount++;
-            }
-
-            int n = 0;
-            for (int dy = -1; dy <= 1; ++dy) {
-                for (int dx = -1; dx <= 1; ++dx) {
-                    if (dx == 0 && dy == 0) continue;
-                    if (lifeGet(_lifeGrid, x + dx, y + dy)) n++;
-                }
-            }
-            bool nextAlive = cur ? (n == 2 || n == 3) : (n == 3);
-            if (nextAlive) {
-                lifeSet(_lifeNext, x, y, true);
-                hash ^= static_cast<uint32_t>((y << 6) | x);
-                hash *= 16777619UL;
             }
         }
     }
 
-    memcpy(_lifeGrid, _lifeNext, sizeof(_lifeGrid));
-    _lifeGen++;
-
-    if (aliveCount < 6 || hash == _lifePrevHash1 || hash == _lifePrevHash2) {
-        _lifeStallCount++;
-    } else {
-        _lifeStallCount = 0;
+    // Generationsschritte ueber screensaver_speed skalieren
+    _lifeStepAccum += speed;
+    if (_lifeStepAccum < 1.0f) {
+        return;
     }
-    _lifePrevHash2 = _lifePrevHash1;
-    _lifePrevHash1 = hash;
 
-    if (_lifeGen >= 250 || _lifeStallCount >= 6) {
-        seedLife();
+    while (_lifeStepAccum >= 1.0f) {
+        _lifeStepAccum -= 1.0f;
+        memset(_lifeNext, 0, sizeof(_lifeNext));
+        uint32_t hash = 2166136261UL;
+        uint16_t aliveCount = 0;
+
+        for (int y = 0; y < LIFE_H; ++y) {
+            for (int x = 0; x < LIFE_W; ++x) {
+                bool cur = lifeGet(_lifeGrid, x, y);
+                if (cur) aliveCount++;
+
+                int n = 0;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        if (lifeGet(_lifeGrid, x + dx, y + dy)) n++;
+                    }
+                }
+                bool nextAlive = cur ? (n == 2 || n == 3) : (n == 3);
+                if (nextAlive) {
+                    lifeSet(_lifeNext, x, y, true);
+                    hash ^= static_cast<uint32_t>((y << 6) | x);
+                    hash *= 16777619UL;
+                }
+            }
+        }
+
+        memcpy(_lifeGrid, _lifeNext, sizeof(_lifeGrid));
+        _lifeGen++;
+
+        if (aliveCount < 6 || hash == _lifePrevHash1 || hash == _lifePrevHash2) {
+            _lifeStallCount++;
+        } else {
+            _lifeStallCount = 0;
+        }
+        _lifePrevHash2 = _lifePrevHash1;
+        _lifePrevHash1 = hash;
+
+        if (_lifeGen >= 250 || _lifeStallCount >= 6) {
+            seedLife();
+        }
     }
 }
 

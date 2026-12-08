@@ -455,6 +455,8 @@ ResponseHeaderInfo inspectResponseHeader(const uint8_t* packet, size_t packetLen
     info.hashSize = static_cast<size_t>(hashSizeCode) + 1;
     info.hopCount = pathLenByte & 0x3F;
     const size_t pathBytes = info.hashSize * info.hopCount;
+    info.pathOffset = idx;
+    info.pathByteLen = pathBytes;
 
     if (idx + pathBytes + 2 + CIPHER_MAC_SIZE + 16 > packetLen) {
         return info;

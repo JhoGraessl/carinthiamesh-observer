@@ -21,6 +21,14 @@
 #define HEALTH_MAX_ATTEMPTS 5
 #endif
 
+#ifndef HEALTH_REQ_RETRIES_BEFORE_RELOGIN
+#define HEALTH_REQ_RETRIES_BEFORE_RELOGIN 3
+#endif
+
+#ifndef REPEATER_SESSION_TIMEOUT_MS
+#define REPEATER_SESSION_TIMEOUT_MS 21600000UL  // 6 Stunden
+#endif
+
 #ifndef HEALTH_REQ_TIMEOUT_MS
 #define HEALTH_REQ_TIMEOUT_MS 10000UL
 #endif
@@ -86,6 +94,11 @@ struct RepeaterHealthResult {
 struct RepeaterCacheEntry {
     bool is_logged_in = false;
     unsigned long last_login_ms = 0;
+    unsigned long last_activity_ms = 0;
+    bool hasWorkingPath = false;
+    std::vector<String> configuredPath;
+    std::vector<String> activePath;   // Hinweg innerhalb der aktiven Session
+    std::vector<String> returnPath;   // Symmetrischer Rueckweg (exakt gespiegelt)
     bool hasResult = false;
     bool online = false;
     uint32_t rttMs = 0;
@@ -158,6 +171,8 @@ public:
 
     // Wandelt ein Array aus 2-Byte-Hex-Hops (z. B. {"1A2B", "3C4D"}) in ein rohes uint8_t-Array um.
     static size_t encodePathToBytes(const std::vector<String>& path, uint8_t* outBuf, size_t maxBytes);
+    static std::vector<String> mirrorPath(const std::vector<String>& path);
+    static String formatPath(const std::vector<String>& path);
 
 private:
     enum class HealthState {
@@ -188,6 +203,10 @@ private:
     uint16_t readBatteryAdcAvg(bool ctrlHigh) const;
 
     bool prepareCryptoForActiveRepeater();
+    bool isSessionValid(const RepeaterCacheEntry& entry, unsigned long now) const;
+    void updateActivePathBuffers(const std::vector<String>& outboundPath);
+    void commitWorkingPathOnSuccess(const MeshCoreProto::ResponseHeaderInfo& info, const uint8_t* packet);
+    void handleReqTimeout(unsigned long now, HealthState sendState, const char* reqLabel);
     bool sendLoginReq(const RepeaterConfig& repeater);
     bool sendMeshCoreRequest(uint8_t reqType, const uint8_t* extraData = nullptr, size_t extraLen = 0);
     bool transmitRawPacket(const uint8_t* packet, size_t len);
@@ -241,11 +260,16 @@ private:
     uint8_t _sharedSecret[32] = {};
     uint8_t _activePathBytes[64] = {};
     size_t _activePathLen = 0;
+    uint8_t _activeReturnPathBytes[64] = {};
+    size_t _activeReturnPathLen = 0;
+    std::vector<String> _activeOutboundPath;
+    std::vector<String> _activeReturnPath;
 
     uint32_t _pendingTag = 0;
     uint8_t _pendingReqType = 0;
     uint8_t _loginAttempt = 1;
     uint8_t _reqAttempt = 1;
+    bool _reloginAttemptedForReq = false;
     unsigned long _stateEnteredMs = 0;
     unsigned long _reqSentMs = 0;
 

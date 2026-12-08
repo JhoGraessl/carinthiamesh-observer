@@ -71,7 +71,7 @@ private:
     struct RadarPing {
         float angle;
         float radius;
-        uint8_t intensity;
+        float intensity;
     };
 
     struct MatrixCol {
@@ -91,16 +91,17 @@ private:
     void renderNormal(const DisplaySnapshot& data);
     void renderMenu();
     void renderScreensaver(unsigned long now);
-    void renderSaverDotwave();
-    void renderSaverTerrain();
-    void renderSaverTorus();
-    void renderSaverPlasma();
-    void renderSaverStars();
-    void renderSaverRadar();
-    void renderSaverBounce();
-    void renderSaverEyes(unsigned long now);
-    void renderSaverMatrix();
-    void renderSaverLife();
+    float getScreensaverSpeed() const;
+    void renderSaverDotwave(float speed);
+    void renderSaverTerrain(float speed);
+    void renderSaverTorus(float speed);
+    void renderSaverPlasma(float speed);
+    void renderSaverStars(float speed);
+    void renderSaverRadar(float speed);
+    void renderSaverBounce(float speed);
+    void renderSaverEyes(unsigned long now, float speed);
+    void renderSaverMatrix(float speed);
+    void renderSaverLife(float speed);
 
     void drawHeader(const char* title, uint8_t pageIdx);
     void drawApScreen(const DisplaySnapshot& data);
@@ -164,6 +165,7 @@ private:
     float _eyeLookX = 0.0f;
     float _eyeTargetX = 0.0f;
     uint8_t _eyeBlinkStep = 0;  // 0 = offen, 1..6 = Blinzel-Sequenz
+    float _eyeBlinkProgress = 0.0f;
     unsigned long _eyeNextBlinkMs = 0;
     unsigned long _eyeNextLookMs = 0;
     uint32_t _lastSeenRxPackets = 0;
@@ -182,6 +184,7 @@ private:
     uint32_t _lifePrevHash1 = 0;
     uint32_t _lifePrevHash2 = 0;
     uint8_t _lifeStallCount = 0;
+    float _lifeStepAccum = 0.0f;
 };
 
 #else

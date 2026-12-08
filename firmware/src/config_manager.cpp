@@ -266,6 +266,15 @@ String ConfigManager::normalizeScreensaver(const String& raw) {
     return "dotwave";
 }
 
+float ConfigManager::normalizeScreensaverSpeed(float raw) {
+    if (isnan(raw) || isinf(raw) || raw <= 0.0f) {
+        return 0.5f;
+    }
+    if (raw < 0.2f) return 0.2f;
+    if (raw > 2.0f) return 2.0f;
+    return raw;
+}
+
 String ConfigManager::bytesToHex(const uint8_t* data, size_t len) {
     static constexpr char HEX_CHARS[] = "0123456789ABCDEF";
     String out;
@@ -288,6 +297,7 @@ String ConfigManager::toJson(bool includePrivateKey) const {
     doc["display_autorotate"] = _config.displayAutorotate;
     doc["display_idle_timeout_s"] = _config.displayIdleTimeoutS;
     doc["display_screensaver"] = _config.displayScreensaver;
+    doc["screensaver_speed"] = _config.screensaverSpeed;
     doc["display_brightness"] = _config.displayBrightness;
     doc["display_flip"] = _config.displayFlip;
     doc["led_enabled"] = _config.ledEnabled;
@@ -379,6 +389,11 @@ bool ConfigManager::fromJson(const String& jsonStr) {
         parsed.displayScreensaver = normalizeScreensaver(doc["display_screensaver"] | "dotwave");
     } else {
         parsed.displayScreensaver = _config.displayScreensaver;
+    }
+    if (!doc["screensaver_speed"].isNull()) {
+        parsed.screensaverSpeed = normalizeScreensaverSpeed(doc["screensaver_speed"] | 0.5f);
+    } else {
+        parsed.screensaverSpeed = _config.screensaverSpeed;
     }
     int rawBright = doc["display_brightness"] | static_cast<int>(_config.displayBrightness);
     if (rawBright < 1) rawBright = 1;
@@ -609,6 +624,7 @@ bool ConfigManager::mergeFromJson(const String& jsonStr, String& outError) {
     if (!doc["display_autorotate"].isNull()) merged.displayAutorotate = doc["display_autorotate"] | false;
     if (!doc["display_idle_timeout_s"].isNull()) merged.displayIdleTimeoutS = doc["display_idle_timeout_s"] | 60;
     if (!doc["display_screensaver"].isNull()) merged.displayScreensaver = normalizeScreensaver(doc["display_screensaver"] | "dotwave");
+    if (!doc["screensaver_speed"].isNull()) merged.screensaverSpeed = normalizeScreensaverSpeed(doc["screensaver_speed"] | 0.5f);
     if (!doc["display_brightness"].isNull()) {
         int b = doc["display_brightness"] | 200;
         if (b < 1) b = 1;
