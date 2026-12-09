@@ -4,13 +4,15 @@
 #include <cstring>
 #include <esp_crt_bundle.h>
 #include <esp_idf_version.h>
+#include <esp_log.h>
+#include <esp_sleep.h>
+#include <mbedtls/ssl.h>
+#include <mqtt_client.h>
+#include <time.h>
+
 #if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 0, 0)
 extern "C" esp_err_t esp_crt_bundle_attach(void* conf);
 #endif
-#include <esp_log.h>
-#include <esp_sleep.h>
-#include <mqtt_client.h>
-#include <time.h>
 
 #include "board_config.h"
 #include "config_manager.h"
@@ -36,6 +38,9 @@ struct MqttBrokerSlot {
     MqttBrokerConfig cfg;
     std::atomic<bool> connected{false};
     std::atomic<bool> needsStatusPublish{false};
+    std::atomic<bool> hasPendingError{false};
+    char pendingErrorBuf[128] = {};
+    unsigned long lastErrorLogMs = 0;
     bool lastLoggedConnected = false;
     bool active = false;
 };
@@ -133,6 +138,13 @@ void syncNtpTime() {
     }
 }
 
+esp_err_t mqttInsecureCrtAttach(void* conf) {
+    if (conf) {
+        mbedtls_ssl_conf_authmode(static_cast<mbedtls_ssl_config*>(conf), MBEDTLS_SSL_VERIFY_NONE);
+    }
+    return ESP_OK;
+}
+
 const char* resolveTransportScheme(bool isWs, bool isTls) {
     if (isWs) return isTls ? "wss" : "ws";
     return isTls ? "mqtts" : "mqtt";
@@ -191,10 +203,27 @@ void mqttEventHandler(void* handlerArgs,
                               e->esp_transport_sock_errno,
                               strerror(e->esp_transport_sock_errno),
                               static_cast<int>(e->connect_return_code));
+                if (!slot->hasPendingError.load()) {
+                    snprintf(slot->pendingErrorBuf, sizeof(slot->pendingErrorBuf),
+                             "%s: %s (tls=0x%x, stack=0x%x, sock=%d, rc=%d)",
+                             slot->cfg.name.c_str(),
+                             mqttErrorTypeName(e->error_type),
+                             static_cast<unsigned>(e->esp_tls_last_esp_err),
+                             static_cast<unsigned>(e->esp_tls_stack_err),
+                             e->esp_transport_sock_errno,
+                             static_cast<int>(e->connect_return_code));
+                    slot->hasPendingError.store(true);
+                }
             } else {
                 Serial.printf("[MQTT][%u:%s] FEHLER: Unbekannter MQTT-Fehler.\n",
                               static_cast<unsigned>(slot->index),
                               slot->cfg.name.c_str());
+                if (!slot->hasPendingError.load()) {
+                    snprintf(slot->pendingErrorBuf, sizeof(slot->pendingErrorBuf),
+                             "%s: Unbekannter MQTT-Fehler",
+                             slot->cfg.name.c_str());
+                    slot->hasPendingError.store(true);
+                }
             }
             break;
         default:
@@ -283,7 +312,7 @@ void startMqttClients() {
         if (isTls) {
             mqtt_cfg.broker.verification.certificate = nullptr;
             mqtt_cfg.broker.verification.use_global_ca_store = false;
-            mqtt_cfg.broker.verification.crt_bundle_attach = verifyTls ? esp_crt_bundle_attach : nullptr;
+            mqtt_cfg.broker.verification.crt_bundle_attach = verifyTls ? esp_crt_bundle_attach : mqttInsecureCrtAttach;
             mqtt_cfg.broker.verification.skip_cert_common_name_check = !verifyTls;
         }
 #else
@@ -303,7 +332,7 @@ void startMqttClients() {
         if (isTls) {
             mqtt_cfg.cert_pem = nullptr;
             mqtt_cfg.use_global_ca_store = false;
-            mqtt_cfg.crt_bundle_attach = verifyTls ? esp_crt_bundle_attach : nullptr;
+            mqtt_cfg.crt_bundle_attach = verifyTls ? esp_crt_bundle_attach : mqttInsecureCrtAttach;
             mqtt_cfg.skip_cert_common_name_check = !verifyTls;
         }
 #endif
@@ -649,6 +678,14 @@ void loop() {
             } else {
                 EventLog::instance().log("MQTT", "warn", "Getrennt: " + slot.cfg.name);
             }
+        }
+        if (slot.hasPendingError.load()) {
+            const unsigned long nowErr = millis();
+            if (slot.lastErrorLogMs == 0 || (nowErr - slot.lastErrorLogMs) >= 30000UL) {
+                slot.lastErrorLogMs = nowErr;
+                EventLog::instance().log("MQTT", "error", String(slot.pendingErrorBuf));
+            }
+            slot.hasPendingError.store(false);
         }
         if (slot.needsStatusPublish.exchange(false) && nowConn && slot.cfg.pubStatus) {
             triggerStatusHeartbeat = true;
