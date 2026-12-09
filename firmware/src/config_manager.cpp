@@ -24,12 +24,14 @@ void ConfigManager::applyFactoryDefaults() {
     MqttBrokerConfig cm;
     cm.enabled = true;
     cm.name = "CarinthiaMesh";
+    cm.iata = "";
     cm.host = "mqtt.carinthiamesh.com";
     cm.port = 443;
-    cm.transport = "wss";
+    cm.transport = "websockets";
     cm.wsPath = "/";
     cm.keepalive = 60;
-    cm.skipCertVerify = false;  // Zertifikatspruefung aktiviert
+    cm.useTls = true;
+    cm.verifyTls = true;  // Zertifikatspruefung aktiviert (ESP-IDF Root-CA-Bundle)
     cm.user = "klu-user";
     cm.pass = "816c]EF0\"ly?";
     cm.pubPackets = true;
@@ -190,12 +192,15 @@ const ObserverConfig& ConfigManager::getConfig() const {
     return _config;
 }
 
-String ConfigManager::resolveTopic(const String& topicTemplate) const {
+String ConfigManager::resolveTopic(const String& topicTemplate, const String& iataOverride) const {
     String resolved = topicTemplate;
-    const String iataVal = _config.iata.isEmpty() ? String("KLU") : _config.iata;
+    String effIata = normalizeIata(iataOverride);
+    if (effIata.isEmpty()) {
+        effIata = _config.iata.isEmpty() ? String("KLU") : _config.iata;
+    }
     const String pubKeyVal = _config.publicKey.isEmpty() ? _config.nodeName : _config.publicKey;
 
-    resolved.replace("{IATA}", iataVal);
+    resolved.replace("{IATA}", effIata);
     resolved.replace("{PUBLIC_KEY}", pubKeyVal);
 
     while (resolved.endsWith("/") && resolved.length() > 1) {
@@ -204,12 +209,12 @@ String ConfigManager::resolveTopic(const String& topicTemplate) const {
     return resolved;
 }
 
-String ConfigManager::getResolvedStatusTopic() const {
-    return resolveTopic(_config.statusTopic);
+String ConfigManager::getResolvedStatusTopic(const String& iataOverride) const {
+    return resolveTopic(_config.statusTopic, iataOverride);
 }
 
-String ConfigManager::getResolvedPacketsTopic() const {
-    return resolveTopic(_config.packetsTopic);
+String ConfigManager::getResolvedPacketsTopic(const String& iataOverride) const {
+    return resolveTopic(_config.packetsTopic, iataOverride);
 }
 
 String ConfigManager::getResolvedHealthTopic() const {
@@ -232,14 +237,33 @@ bool ConfigManager::isValidHop2Byte(const String& hop) {
     return isValidHex(hop, 4);
 }
 
-String ConfigManager::normalizeTransport(const String& raw) {
-    String t = raw;
+void ConfigManager::parseTransportAndTls(const String& rawTransport, String& outTransport, bool& outDefaultTls) {
+    String t = rawTransport;
     t.trim();
     t.toLowerCase();
-    if (t == "tcp" || t == "tls" || t == "ws" || t == "wss") {
-        return t;
+    if (t == "wss") {
+        outTransport = "websockets";
+        outDefaultTls = true;
+    } else if (t == "ws" || t == "websockets" || t == "websocket") {
+        outTransport = "websockets";
+        outDefaultTls = false;
+    } else if (t == "tls" || t == "mqtts" || t == "ssl") {
+        outTransport = "tcp";
+        outDefaultTls = true;
+    } else {
+        outTransport = "tcp";
+        outDefaultTls = false;
     }
-    return "tcp";
+}
+
+String ConfigManager::normalizeIata(const String& raw) {
+    String s = raw;
+    s.trim();
+    s.toUpperCase();
+    if (s.length() > 8) {
+        s = s.substring(0, 8);
+    }
+    return s;
 }
 
 String ConfigManager::normalizeWsPath(const String& raw) {
@@ -331,12 +355,15 @@ String ConfigManager::toJson(bool includePrivateKey) const {
         JsonObject bo = brokers.add<JsonObject>();
         bo["enabled"] = b.enabled;
         bo["name"] = b.name;
+        bo["iata"] = b.iata;
         bo["host"] = b.host;
         bo["port"] = b.port;
         bo["transport"] = b.transport;
         bo["ws_path"] = b.wsPath;
         bo["keepalive"] = b.keepalive;
-        bo["skip_cert_verify"] = b.skipCertVerify;
+        bo["use_tls"] = b.useTls;
+        bo["verify_tls"] = b.verifyTls;
+        bo["skip_cert_verify"] = !b.verifyTls;
         bo["user"] = b.user;
         bo["pass"] = b.pass;
         bo["pub_packets"] = b.pubPackets;
@@ -489,20 +516,25 @@ bool ConfigManager::fromJson(const String& jsonStr) {
             if (b.name.isEmpty()) {
                 b.name = "Broker-" + String(parsed.mqttBrokers.size() + 1);
             }
+            b.iata = normalizeIata(bo["iata"] | "");
             b.host = bo["host"] | "";
             b.host.trim();
             b.port = bo["port"] | 1883;
             String rawProto = !bo["transport"].isNull() ? String(bo["transport"] | "tcp") : String(bo["protocol"] | "tcp");
-            b.transport = normalizeTransport(rawProto);
+            bool defaultTls = false;
+            parseTransportAndTls(rawProto, b.transport, defaultTls);
+            b.useTls = !bo["use_tls"].isNull() ? (bo["use_tls"] | false) : defaultTls;
             b.wsPath = normalizeWsPath(bo["ws_path"] | "/");
             b.keepalive = bo["keepalive"] | 60;
             if (b.keepalive < 5) b.keepalive = 60;
-            if (!bo["skip_cert_verify"].isNull()) {
-                b.skipCertVerify = bo["skip_cert_verify"] | false;
+            if (!bo["verify_tls"].isNull()) {
+                b.verifyTls = bo["verify_tls"] | true;
+            } else if (!bo["skip_cert_verify"].isNull()) {
+                b.verifyTls = !(bo["skip_cert_verify"] | false);
             } else if (!bo["verify_cert"].isNull()) {
-                b.skipCertVerify = !(bo["verify_cert"] | true);
+                b.verifyTls = bo["verify_cert"] | true;
             } else {
-                b.skipCertVerify = false;
+                b.verifyTls = true;
             }
             b.user = bo["user"] | "";
             b.pass = bo["pass"] | (bo["password"] | "");
@@ -524,11 +556,16 @@ bool ConfigManager::fromJson(const String& jsonStr) {
             migrated.name = "CarinthiaMesh";
             migrated.host = legacyHost;
             migrated.port = !legacyMqtt.isNull() ? (legacyMqtt["port"] | 1883) : (doc["mqtt_port"] | 1883);
-            migrated.transport = normalizeTransport(!legacyMqtt.isNull() ? (legacyMqtt["transport"] | "tcp") : (doc["mqtt_transport"] | "tcp"));
+            bool migratedTls = false;
+            parseTransportAndTls(!legacyMqtt.isNull() ? (legacyMqtt["transport"] | "tcp") : (doc["mqtt_transport"] | "tcp"),
+                                 migrated.transport, migratedTls);
+            migrated.useTls = (!legacyMqtt.isNull() && !legacyMqtt["use_tls"].isNull())
+                                  ? (legacyMqtt["use_tls"] | false)
+                                  : migratedTls;
             migrated.wsPath = normalizeWsPath(!legacyMqtt.isNull() ? (legacyMqtt["ws_path"] | "/") : (doc["mqtt_ws_path"] | "/"));
             migrated.keepalive = !legacyMqtt.isNull() ? (legacyMqtt["keepalive"] | 60) : (doc["mqtt_keepalive"] | 60);
             if (migrated.keepalive < 5) migrated.keepalive = 60;
-            migrated.skipCertVerify = !legacyMqtt.isNull() ? (legacyMqtt["skip_cert_verify"] | false) : false;
+            migrated.verifyTls = !legacyMqtt.isNull() ? !(legacyMqtt["skip_cert_verify"] | false) : true;
             migrated.user = !legacyMqtt.isNull() ? (legacyMqtt["user"] | "") : (doc["mqtt_user"] | "");
             migrated.pass = !legacyMqtt.isNull() ? (legacyMqtt["password"] | "") : (doc["mqtt_pass"] | "");
             migrated.pubPackets = true;
@@ -690,20 +727,25 @@ bool ConfigManager::mergeFromJson(const String& jsonStr, String& outError) {
                 b.name = bo["name"] | "";
                 b.name.trim();
                 if (b.name.isEmpty()) b.name = "Broker-" + String(merged.mqttBrokers.size() + 1);
+                b.iata = normalizeIata(bo["iata"] | "");
                 b.host = bo["host"] | "";
                 b.host.trim();
                 b.port = bo["port"] | 1883;
                 String rawProto = !bo["transport"].isNull() ? String(bo["transport"] | "tcp") : String(bo["protocol"] | "tcp");
-                b.transport = normalizeTransport(rawProto);
+                bool defaultTls = false;
+                parseTransportAndTls(rawProto, b.transport, defaultTls);
+                b.useTls = !bo["use_tls"].isNull() ? (bo["use_tls"] | false) : defaultTls;
                 b.wsPath = normalizeWsPath(bo["ws_path"] | "/");
                 b.keepalive = bo["keepalive"] | 60;
                 if (b.keepalive < 5) b.keepalive = 60;
-                if (!bo["skip_cert_verify"].isNull()) {
-                    b.skipCertVerify = bo["skip_cert_verify"] | false;
+                if (!bo["verify_tls"].isNull()) {
+                    b.verifyTls = bo["verify_tls"] | true;
+                } else if (!bo["skip_cert_verify"].isNull()) {
+                    b.verifyTls = !(bo["skip_cert_verify"] | false);
                 } else if (!bo["verify_cert"].isNull()) {
-                    b.skipCertVerify = !(bo["verify_cert"] | true);
+                    b.verifyTls = bo["verify_cert"] | true;
                 } else {
-                    b.skipCertVerify = false;
+                    b.verifyTls = true;
                 }
                 b.user = bo["user"] | "";
                 b.pass = bo["pass"] | (bo["password"] | "");

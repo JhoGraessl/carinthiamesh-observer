@@ -14,12 +14,14 @@ struct RepeaterConfig {
 struct MqttBrokerConfig {
     bool enabled = true;
     String name = "CarinthiaMesh";
+    String iata;                       // Optionaler Broker-IATA-Code (leer = globaler Observer-IATA)
     String host;
     uint16_t port = 443;
-    String transport = "wss";  // tcp, tls, ws, wss
+    String transport = "websockets";   // "tcp" oder "websockets"
     String wsPath = "/";
     uint16_t keepalive = 60;
-    bool skipCertVerify = false;
+    bool useTls = true;
+    bool verifyTls = true;
     String user;
     String pass;
     bool pubPackets = true;
@@ -79,9 +81,9 @@ public:
     ObserverConfig& getConfig();
     const ObserverConfig& getConfig() const;
 
-    String resolveTopic(const String& topicTemplate) const;
-    String getResolvedStatusTopic() const;
-    String getResolvedPacketsTopic() const;
+    String resolveTopic(const String& topicTemplate, const String& iataOverride = "") const;
+    String getResolvedStatusTopic(const String& iataOverride = "") const;
+    String getResolvedPacketsTopic(const String& iataOverride = "") const;
     String getResolvedHealthTopic() const;
 
     String toJson(bool includePrivateKey = false) const;
@@ -92,7 +94,8 @@ public:
     static bool isValidHop2Byte(const String& hop);
 
 private:
-    static String normalizeTransport(const String& raw);
+    static void parseTransportAndTls(const String& rawTransport, String& outTransport, bool& outDefaultTls);
+    static String normalizeIata(const String& raw);
     static String normalizeWsPath(const String& raw);
     static String normalizeScreensaver(const String& raw);
     static String normalizeLedMode(const String& raw);

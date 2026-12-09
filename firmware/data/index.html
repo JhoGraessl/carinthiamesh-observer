@@ -449,6 +449,62 @@
     .log-radio { color: var(--text-muted); white-space: nowrap; font-size: 11px; }
     .log-empty { padding: 24px; text-align: center; color: var(--text-muted); }
 
+    /* Broker Accordion */
+    details.broker-accordion {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 10px;
+      overflow: hidden;
+    }
+    details.broker-accordion > summary.broker-summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 14px;
+      cursor: pointer;
+      user-select: none;
+    }
+    details.broker-accordion > summary.broker-summary::-webkit-details-marker {
+      display: none;
+    }
+    details.broker-accordion > summary.broker-summary:hover {
+      background: rgba(42, 32, 80, 0.45);
+    }
+    .broker-summary-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .broker-chevron {
+      display: inline-block;
+      color: var(--text-muted);
+      font-size: 12px;
+      transition: transform 0.15s ease;
+    }
+    details.broker-accordion[open] .broker-chevron {
+      transform: rotate(90deg);
+    }
+    .broker-title {
+      font-weight: 600;
+      font-size: 13px;
+      white-space: nowrap;
+    }
+    .broker-host-preview {
+      color: var(--text-muted);
+      font-size: 12px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .broker-body {
+      padding: 14px;
+      border-top: 1px solid var(--border);
+    }
+
     @media (max-width: 680px) {
       .log-row { grid-template-columns: 76px 68px 1fr; }
       .log-radio { grid-column: 1 / -1; }
@@ -691,7 +747,7 @@
           <h2>MQTT-Broker (max. 4 parallel)</h2>
           <div id="brokers-container"></div>
           <div class="actions">
-            <button type="button" class="btn btn-secondary" onclick="addBrokerRow()">+ Broker hinzufuegen</button>
+            <button type="button" class="btn btn-secondary" onclick="addBrokerRow(null, true)">+ Broker hinzufuegen</button>
           </div>
         </section>
 
@@ -1374,75 +1430,143 @@
       showBanner('Repeater "' + (name || pubkey.slice(0, 8)) + '" uebernommen. Bitte 2-Byte-Pfad eintragen und speichern.', 'ok');
     }
 
-    /* BROKER ROWS */
-    function addBrokerRow(broker) {
+    /* BROKER ROWS (Einklappbar via <details>) */
+    function updateBrokerSummaries() {
+      const items = document.querySelectorAll('#brokers-container .broker-item');
+      items.forEach((item, idx) => {
+        const titleEl = item.querySelector('.broker-title');
+        const hostEl = item.querySelector('.broker-host-preview');
+        const pillEl = item.querySelector('.broker-status-pill');
+        const enabled = item.querySelector('.brk-enabled').checked;
+        const host = (item.querySelector('.brk-host').value || '').trim();
+        const port = (item.querySelector('.brk-port').value || '').trim();
+        if (titleEl) titleEl.textContent = 'Broker #' + (idx + 1);
+        if (hostEl) hostEl.textContent = host ? (port ? (host + ':' + port) : host) : 'Nicht konfiguriert';
+        if (pillEl) {
+          pillEl.textContent = enabled ? 'Aktiv' : 'Inaktiv';
+          pillEl.className = 'pill broker-status-pill ' + (enabled ? 'pill-ok' : 'pill-muted');
+        }
+      });
+    }
+
+    function syncBrokerFieldStates(item) {
+      const transport = item.querySelector('.brk-transport').value;
+      const wsInput = item.querySelector('.brk-wspath');
+      if (wsInput) {
+        wsInput.disabled = (transport !== 'websockets');
+        wsInput.style.opacity = (transport === 'websockets') ? '1' : '0.5';
+      }
+      const useTls = item.querySelector('.brk-use-tls').checked;
+      const verifyEl = item.querySelector('.brk-verify-tls');
+      if (verifyEl) {
+        verifyEl.disabled = !useTls;
+        verifyEl.closest('label').style.opacity = useTls ? '1' : '0.5';
+      }
+    }
+
+    function removeBrokerRow(btn) {
+      const item = btn.closest('.broker-item');
+      if (item) item.remove();
+      updateBrokerSummaries();
+    }
+
+    function addBrokerRow(broker, openByDefault) {
       const container = document.getElementById('brokers-container');
       if (container.querySelectorAll('.broker-item').length >= 4) {
         showBanner('Maximal 4 MQTT-Broker gleichzeitig moeglich.', 'error');
         return;
       }
       const b = broker || {
-        enabled: true, name: 'CoreScope', host: '', port: 1883,
-        transport: 'tcp', ws_path: '/', keepalive: 60, skip_cert_verify: true,
+        enabled: true, name: 'CoreScope', iata: '', host: '', port: 1883,
+        transport: 'tcp', ws_path: '/', keepalive: 60, use_tls: false, verify_tls: true,
         user: '', pass: '', pub_packets: true, pub_status: true, pub_health: true
       };
-      const div = document.createElement('div');
-      div.className = 'repeater-item broker-item';
-      div.innerHTML = `
-        <div class="repeater-head">
-          <label class="checkbox-row">
-            <input type="checkbox" class="brk-enabled" ${b.enabled !== false ? 'checked' : ''}>
-            <span>Aktiviert</span>
-          </label>
-          <button type="button" class="btn btn-sm btn-danger" onclick="this.closest('.broker-item').remove()">Entfernen</button>
-        </div>
-        <div class="form-grid">
-          <div>
-            <label>Name</label>
-            <input type="text" class="brk-name" value="${escapeHtml(b.name)}" placeholder="CoreScope">
+
+      const rawTr = String(b.transport || 'tcp').toLowerCase();
+      const normTransport = (rawTr === 'ws' || rawTr === 'wss' || rawTr === 'websockets' || rawTr === 'websocket')
+        ? 'websockets'
+        : 'tcp';
+      const normUseTls = (b.use_tls !== undefined)
+        ? Boolean(b.use_tls)
+        : (rawTr === 'tls' || rawTr === 'wss' || rawTr === 'mqtts');
+      const normVerifyTls = (b.verify_tls !== undefined)
+        ? Boolean(b.verify_tls)
+        : (b.skip_cert_verify !== undefined ? !Boolean(b.skip_cert_verify) : true);
+
+      const details = document.createElement('details');
+      details.className = 'broker-accordion broker-item';
+      if (openByDefault) details.open = true;
+
+      details.innerHTML = `
+        <summary class="broker-summary">
+          <div class="broker-summary-left">
+            <span class="broker-chevron">▸</span>
+            <span class="broker-title">Broker</span>
+            <span class="broker-host-preview mono"></span>
           </div>
-          <div>
-            <label>Transport</label>
-            <select class="brk-transport">
-              <option value="tcp" ${(b.transport || 'tcp') === 'tcp' ? 'selected' : ''}>tcp (mqtt://)</option>
-              <option value="tls" ${b.transport === 'tls' ? 'selected' : ''}>tls (mqtts://)</option>
-              <option value="ws" ${b.transport === 'ws' ? 'selected' : ''}>ws (ws://)</option>
-              <option value="wss" ${b.transport === 'wss' ? 'selected' : ''}>wss (wss://)</option>
-            </select>
+          <span class="pill broker-status-pill pill-ok">Aktiv</span>
+        </summary>
+        <div class="broker-body">
+          <div class="repeater-head">
+            <label class="checkbox-row">
+              <input type="checkbox" class="brk-enabled" ${b.enabled !== false ? 'checked' : ''} onchange="updateBrokerSummaries()">
+              <span>Aktiviert</span>
+            </label>
+            <button type="button" class="btn btn-sm btn-danger" onclick="removeBrokerRow(this)">Entfernen</button>
           </div>
-          <div>
-            <label>Host / IP</label>
-            <input type="text" class="brk-host" value="${escapeHtml(b.host)}" placeholder="mqtt.carinthiamesh.at">
-          </div>
-          <div>
-            <label>Port</label>
-            <input type="number" class="brk-port num" min="1" max="65535" value="${b.port || 1883}">
-          </div>
-          <div>
-            <label>WebSocket-Pfad</label>
-            <input type="text" class="brk-wspath mono" value="${escapeHtml(b.ws_path || '/')}" placeholder="/">
-          </div>
-          <div>
-            <label>Keepalive (s)</label>
-            <input type="number" class="brk-keepalive num" min="5" max="3600" value="${b.keepalive || 60}">
-          </div>
-          <div>
-            <label>Benutzername</label>
-            <input type="text" class="brk-user" value="${escapeHtml(b.user)}">
-          </div>
-          <div>
-            <label>Passwort</label>
-            <input type="password" class="brk-pass" value="${escapeHtml(b.pass || b.password || '')}">
-          </div>
-          <div class="full-span" style="display:flex; flex-wrap:wrap; gap:16px; padding-top:4px;">
-            <label class="checkbox-row"><input type="checkbox" class="brk-pub-packets" ${b.pub_packets !== false ? 'checked' : ''}><span>Packets</span></label>
-            <label class="checkbox-row"><input type="checkbox" class="brk-pub-status" ${b.pub_status !== false ? 'checked' : ''}><span>Status</span></label>
-            <label class="checkbox-row"><input type="checkbox" class="brk-pub-health" ${b.pub_health !== false ? 'checked' : ''}><span>Health</span></label>
-            <label class="checkbox-row"><input type="checkbox" class="brk-skipcert" ${b.skip_cert_verify !== false ? 'checked' : ''}><span>TLS Skip-Verify</span></label>
+          <div class="form-grid">
+            <div>
+              <label>Name</label>
+              <input type="text" class="brk-name" value="${escapeHtml(b.name)}" placeholder="CoreScope">
+            </div>
+            <div>
+              <label>Broker IATA Code (optional)</label>
+              <input type="text" class="brk-iata" value="${escapeHtml(b.iata || '')}" placeholder="Global (z. B. VIE)" maxlength="8">
+            </div>
+            <div>
+              <label>Transport</label>
+              <select class="brk-transport" onchange="syncBrokerFieldStates(this.closest('.broker-item'))">
+                <option value="tcp" ${normTransport === 'tcp' ? 'selected' : ''}>TCP (MQTT / MQTTS)</option>
+                <option value="websockets" ${normTransport === 'websockets' ? 'selected' : ''}>WebSockets (WS / WSS)</option>
+              </select>
+            </div>
+            <div>
+              <label>Host / IP</label>
+              <input type="text" class="brk-host" value="${escapeHtml(b.host)}" placeholder="mqtt.carinthiamesh.com" oninput="updateBrokerSummaries()">
+            </div>
+            <div>
+              <label>Port</label>
+              <input type="number" class="brk-port num" min="1" max="65535" value="${b.port || 1883}" oninput="updateBrokerSummaries()">
+            </div>
+            <div>
+              <label>WebSocket-Pfad</label>
+              <input type="text" class="brk-wspath mono" value="${escapeHtml(b.ws_path || '/')}" placeholder="/">
+            </div>
+            <div>
+              <label>Keepalive (s)</label>
+              <input type="number" class="brk-keepalive num" min="5" max="3600" value="${b.keepalive || 60}">
+            </div>
+            <div>
+              <label>Benutzername</label>
+              <input type="text" class="brk-user" value="${escapeHtml(b.user)}">
+            </div>
+            <div>
+              <label>Passwort</label>
+              <input type="password" class="brk-pass" value="${escapeHtml(b.pass || b.password || '')}">
+            </div>
+            <div class="full-span" style="display:flex; flex-wrap:wrap; gap:16px; padding-top:4px;">
+              <label class="checkbox-row"><input type="checkbox" class="brk-use-tls" ${normUseTls ? 'checked' : ''} onchange="syncBrokerFieldStates(this.closest('.broker-item'))"><span>TLS verwenden</span></label>
+              <label class="checkbox-row"><input type="checkbox" class="brk-verify-tls" ${normVerifyTls ? 'checked' : ''}><span>TLS-Zertifikat pruefen</span></label>
+              <label class="checkbox-row"><input type="checkbox" class="brk-pub-packets" ${b.pub_packets !== false ? 'checked' : ''}><span>Packets</span></label>
+              <label class="checkbox-row"><input type="checkbox" class="brk-pub-status" ${b.pub_status !== false ? 'checked' : ''}><span>Status</span></label>
+              <label class="checkbox-row"><input type="checkbox" class="brk-pub-health" ${b.pub_health !== false ? 'checked' : ''}><span>Health</span></label>
+            </div>
           </div>
         </div>
       `;
-      container.appendChild(div);
+      container.appendChild(details);
+      syncBrokerFieldStates(details);
+      updateBrokerSummaries();
     }
 
     /* CONFIG */
@@ -1531,7 +1655,7 @@
         const brkContainer = document.getElementById('brokers-container');
         brkContainer.innerHTML = '';
         if (Array.isArray(cfg.mqtt_brokers)) {
-          cfg.mqtt_brokers.forEach(addBrokerRow);
+          cfg.mqtt_brokers.forEach(b => addBrokerRow(b, false));
         }
 
         document.getElementById('cfg-status-topic').value =
@@ -1622,15 +1746,20 @@
       document.querySelectorAll('#brokers-container .broker-item').forEach(item => {
         const host = item.querySelector('.brk-host').value.trim();
         if (!host) return;
+        const useTls = item.querySelector('.brk-use-tls').checked;
+        const verifyTls = item.querySelector('.brk-verify-tls').checked;
         mqtt_brokers.push({
           enabled: item.querySelector('.brk-enabled').checked,
           name: item.querySelector('.brk-name').value.trim() || 'Broker',
+          iata: (item.querySelector('.brk-iata').value || '').trim().toUpperCase(),
           host: host,
           port: parseInt(item.querySelector('.brk-port').value, 10) || 1883,
           transport: item.querySelector('.brk-transport').value,
           ws_path: item.querySelector('.brk-wspath').value.trim() || '/',
           keepalive: parseInt(item.querySelector('.brk-keepalive').value, 10) || 60,
-          skip_cert_verify: item.querySelector('.brk-skipcert').checked,
+          use_tls: useTls,
+          verify_tls: verifyTls,
+          skip_cert_verify: !verifyTls,
           user: item.querySelector('.brk-user').value.trim(),
           pass: item.querySelector('.brk-pass').value,
           pub_packets: item.querySelector('.brk-pub-packets').checked,
@@ -2047,8 +2176,43 @@
       }
     }
 
-    function exportConfig() {
-      window.location.href = '/api/config/export';
+    function sanitizeFilename(raw) {
+      const cleaned = String(raw || '')
+        .trim()
+        .replace(/[^A-Za-z0-9.\-]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+      return cleaned || 'observer';
+    }
+
+    async function exportConfig() {
+      try {
+        const res = await fetch('/api/config/export');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const text = await res.text();
+        let nodeName = (document.getElementById('cfg-node-name') && document.getElementById('cfg-node-name').value) || '';
+        if (!nodeName) {
+          try {
+            const parsed = JSON.parse(text);
+            nodeName = parsed.node_name || '';
+          } catch (_) {}
+        }
+        const now = new Date();
+        const pad = n => String(n).padStart(2, '0');
+        const ts = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate()) + '_' + pad(now.getHours()) + '-' + pad(now.getMinutes());
+        const filename = sanitizeFilename(nodeName) + '_' + ts + '.json';
+
+        const blob = new Blob([text], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (err) {
+        showBanner('Export fehlgeschlagen: ' + err.message, 'error');
+      }
     }
 
     async function importConfigFile(event) {

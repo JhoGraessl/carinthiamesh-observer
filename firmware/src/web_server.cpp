@@ -261,9 +261,41 @@ void ObserverWebServer::handleGetConfig(AsyncWebServerRequest* request) {
 }
 
 void ObserverWebServer::handleExportConfig(AsyncWebServerRequest* request) {
+    String rawName = _configManager.getConfig().nodeName;
+    rawName.trim();
+    String cleanName;
+    cleanName.reserve(rawName.length());
+    bool lastUnderscore = false;
+    for (size_t i = 0; i < rawName.length(); ++i) {
+        const char c = rawName.charAt(i);
+        if (isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '.') {
+            cleanName += c;
+            lastUnderscore = false;
+        } else if (!lastUnderscore) {
+            cleanName += '_';
+            lastUnderscore = true;
+        }
+    }
+    while (cleanName.startsWith("_")) cleanName.remove(0, 1);
+    while (cleanName.endsWith("_")) cleanName.remove(cleanName.length() - 1);
+    if (cleanName.isEmpty()) {
+        cleanName = "observer";
+    }
+
+    String filename = cleanName;
+    const time_t nowEpoch = time(nullptr);
+    if (nowEpoch > 1700000000L) {
+        struct tm tmInfo;
+        gmtime_r(&nowEpoch, &tmInfo);
+        char tsBuf[24];
+        strftime(tsBuf, sizeof(tsBuf), "_%Y-%m-%d_%H-%M", &tmInfo);
+        filename += tsBuf;
+    }
+    filename += ".json";
+
     AsyncWebServerResponse* response =
         request->beginResponse(200, "application/json", _configManager.toJson(true));
-    response->addHeader("Content-Disposition", "attachment; filename=\"observer-config.json\"");
+    response->addHeader("Content-Disposition", "attachment; filename=\"" + filename + "\"");
     request->send(response);
 }
 

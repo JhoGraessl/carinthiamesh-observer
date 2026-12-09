@@ -4,6 +4,9 @@
 #include <cstring>
 #include <esp_crt_bundle.h>
 #include <esp_idf_version.h>
+#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 0, 0)
+extern "C" esp_err_t esp_crt_bundle_attach(void* conf);
+#endif
 #include <esp_log.h>
 #include <esp_sleep.h>
 #include <mqtt_client.h>
@@ -28,6 +31,7 @@ constexpr int MQTT_RECONNECT_BACKOFF_MS = 5000;
 constexpr const char* NTP_SERVER = "pool.ntp.org";
 
 struct MqttBrokerSlot {
+    size_t index = 0;
     esp_mqtt_client_handle_t client = nullptr;
     MqttBrokerConfig cfg;
     std::atomic<bool> connected{false};
@@ -129,33 +133,78 @@ void syncNtpTime() {
     }
 }
 
+const char* resolveTransportScheme(bool isWs, bool isTls) {
+    if (isWs) return isTls ? "wss" : "ws";
+    return isTls ? "mqtts" : "mqtt";
+}
+
+const char* mqttErrorTypeName(esp_mqtt_error_type_t t) {
+    switch (t) {
+        case MQTT_ERROR_TYPE_NONE: return "NONE";
+        case MQTT_ERROR_TYPE_TCP_TRANSPORT: return "TCP_TRANSPORT";
+        case MQTT_ERROR_TYPE_CONNECTION_REFUSED: return "CONNECTION_REFUSED";
+        default: return "OTHER";
+    }
+}
+
 void mqttEventHandler(void* handlerArgs,
                       esp_event_base_t /*base*/,
                       int32_t eventId,
-                      void* /*eventData*/) {
+                      void* eventData) {
     auto* slot = static_cast<MqttBrokerSlot*>(handlerArgs);
     if (!slot) {
         return;
     }
+    const auto* event = static_cast<esp_mqtt_event_handle_t>(eventData);
     switch (static_cast<esp_mqtt_event_id_t>(eventId)) {
-        case MQTT_EVENT_CONNECTED:
+        case MQTT_EVENT_CONNECTED: {
             slot->connected.store(true);
             slot->needsStatusPublish.store(true);
+            const bool isWs = (slot->cfg.transport == "websockets");
+            const String effIata = slot->cfg.iata.isEmpty() ? configManager.getConfig().iata : slot->cfg.iata;
+            Serial.printf("[MQTT][%u:%s] Verbunden (%s://%s:%u, IATA=%s)\n",
+                          static_cast<unsigned>(slot->index),
+                          slot->cfg.name.c_str(),
+                          resolveTransportScheme(isWs, slot->cfg.useTls),
+                          slot->cfg.host.c_str(),
+                          slot->cfg.port,
+                          effIata.c_str());
             break;
+        }
         case MQTT_EVENT_DISCONNECTED:
+            slot->connected.store(false);
+            Serial.printf("[MQTT][%u:%s] Verbindung getrennt.\n",
+                          static_cast<unsigned>(slot->index),
+                          slot->cfg.name.c_str());
+            break;
         case MQTT_EVENT_ERROR:
             slot->connected.store(false);
+            if (event && event->error_handle) {
+                const auto* e = event->error_handle;
+                Serial.printf("[MQTT][%u:%s] FEHLER: type=%s tls_esp_err=0x%x tls_stack=0x%x cert_flags=0x%x sock_errno=%d(%s) conn_rc=%d\n",
+                              static_cast<unsigned>(slot->index),
+                              slot->cfg.name.c_str(),
+                              mqttErrorTypeName(e->error_type),
+                              static_cast<unsigned>(e->esp_tls_last_esp_err),
+                              static_cast<unsigned>(e->esp_tls_stack_err),
+                              static_cast<unsigned>(e->esp_tls_cert_verify_flags),
+                              e->esp_transport_sock_errno,
+                              strerror(e->esp_transport_sock_errno),
+                              static_cast<int>(e->connect_return_code));
+            } else {
+                Serial.printf("[MQTT][%u:%s] FEHLER: Unbekannter MQTT-Fehler.\n",
+                              static_cast<unsigned>(slot->index),
+                              slot->cfg.name.c_str());
+            }
             break;
         default:
             break;
     }
 }
 
-esp_mqtt_transport_t resolveTransportEnum(const String& transport) {
-    if (transport == "tls") return MQTT_TRANSPORT_OVER_SSL;
-    if (transport == "ws") return MQTT_TRANSPORT_OVER_WS;
-    if (transport == "wss") return MQTT_TRANSPORT_OVER_WSS;
-    return MQTT_TRANSPORT_OVER_TCP;
+esp_mqtt_transport_t resolveTransportEnum(bool isWs, bool isTls) {
+    if (isWs) return isTls ? MQTT_TRANSPORT_OVER_WSS : MQTT_TRANSPORT_OVER_WS;
+    return isTls ? MQTT_TRANSPORT_OVER_SSL : MQTT_TRANSPORT_OVER_TCP;
 }
 
 bool isAnyMqttConnected() {
@@ -175,7 +224,7 @@ std::vector<BrokerStatusInfo> getBrokerStatuses() {
         info.name = brokers[i].name;
         info.host = brokers[i].host;
         info.port = brokers[i].port;
-        info.transport = brokers[i].transport;
+        info.transport = resolveTransportScheme(brokers[i].transport == "websockets", brokers[i].useTls);
         info.enabled = brokers[i].enabled;
         info.connected = (i < mqttSlotCount && mqttSlots[i].active) ? mqttSlots[i].connected.load() : false;
         out.push_back(std::move(info));
@@ -197,6 +246,7 @@ void startMqttClients() {
 
     for (size_t i = 0; i < mqttSlotCount; ++i) {
         auto& slot = mqttSlots[i];
+        slot.index = i;
         slot.cfg = cfg.mqttBrokers[i];
         slot.connected.store(false);
         slot.needsStatusPublish.store(false);
@@ -210,8 +260,9 @@ void startMqttClients() {
 
         const String clientId = cfg.nodeName + "-" + String(macLow, HEX) + "-" + String(i);
         const String wsPath = slot.cfg.wsPath.isEmpty() ? String("/") : slot.cfg.wsPath;
-        const bool isWs = (slot.cfg.transport == "ws" || slot.cfg.transport == "wss");
-        const bool isTls = (slot.cfg.transport == "tls" || slot.cfg.transport == "wss");
+        const bool isWs = (slot.cfg.transport == "websockets");
+        const bool isTls = slot.cfg.useTls;
+        const bool verifyTls = slot.cfg.verifyTls;
 
         esp_mqtt_client_config_t mqtt_cfg = {};
         memset(&mqtt_cfg, 0, sizeof(mqtt_cfg));
@@ -219,7 +270,7 @@ void startMqttClients() {
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
         mqtt_cfg.broker.address.hostname = slot.cfg.host.c_str();
         mqtt_cfg.broker.address.port = slot.cfg.port;
-        mqtt_cfg.broker.address.transport = resolveTransportEnum(slot.cfg.transport);
+        mqtt_cfg.broker.address.transport = resolveTransportEnum(isWs, isTls);
         if (isWs) {
             mqtt_cfg.broker.address.path = wsPath.c_str();
         }
@@ -232,13 +283,13 @@ void startMqttClients() {
         if (isTls) {
             mqtt_cfg.broker.verification.certificate = nullptr;
             mqtt_cfg.broker.verification.use_global_ca_store = false;
-            mqtt_cfg.broker.verification.crt_bundle_attach = slot.cfg.skipCertVerify ? nullptr : esp_crt_bundle_attach;
-            mqtt_cfg.broker.verification.skip_cert_common_name_check = slot.cfg.skipCertVerify;
+            mqtt_cfg.broker.verification.crt_bundle_attach = verifyTls ? esp_crt_bundle_attach : nullptr;
+            mqtt_cfg.broker.verification.skip_cert_common_name_check = !verifyTls;
         }
 #else
         mqtt_cfg.host = slot.cfg.host.c_str();
         mqtt_cfg.port = slot.cfg.port;
-        mqtt_cfg.transport = resolveTransportEnum(slot.cfg.transport);
+        mqtt_cfg.transport = resolveTransportEnum(isWs, isTls);
         mqtt_cfg.keepalive = slot.cfg.keepalive;
         mqtt_cfg.client_id = clientId.isEmpty() ? nullptr : clientId.c_str();
         mqtt_cfg.username = slot.cfg.user.isEmpty() ? nullptr : slot.cfg.user.c_str();
@@ -252,18 +303,23 @@ void startMqttClients() {
         if (isTls) {
             mqtt_cfg.cert_pem = nullptr;
             mqtt_cfg.use_global_ca_store = false;
-            mqtt_cfg.crt_bundle_attach = slot.cfg.skipCertVerify ? nullptr : arduino_esp_crt_bundle_attach;
-            mqtt_cfg.skip_cert_common_name_check = slot.cfg.skipCertVerify;
+            mqtt_cfg.crt_bundle_attach = verifyTls ? esp_crt_bundle_attach : nullptr;
+            mqtt_cfg.skip_cert_common_name_check = !verifyTls;
         }
 #endif
 
-        Serial.printf("[MQTT][%u:%s] Starte -> %s://%s:%u%s (pkt=%d st=%d hlth=%d)\n",
+        const String effIata = slot.cfg.iata.isEmpty() ? cfg.iata : slot.cfg.iata;
+        Serial.printf("[MQTT][%u:%s] Starte -> %s://%s:%u%s (tls=%d verify=%d ka=%us iata=%s pkt=%d st=%d hlth=%d)\n",
                       static_cast<unsigned>(i),
                       slot.cfg.name.c_str(),
-                      slot.cfg.transport.c_str(),
+                      resolveTransportScheme(isWs, isTls),
                       slot.cfg.host.c_str(),
                       slot.cfg.port,
                       isWs ? wsPath.c_str() : "",
+                      isTls ? 1 : 0,
+                      verifyTls ? 1 : 0,
+                      static_cast<unsigned>(slot.cfg.keepalive),
+                      effIata.c_str(),
                       slot.cfg.pubPackets ? 1 : 0,
                       slot.cfg.pubStatus ? 1 : 0,
                       slot.cfg.pubHealth ? 1 : 0);
@@ -300,27 +356,35 @@ void stopAllMqttClients() {
     }
 }
 
-bool mqttPublishPacket(const String& topic, const String& payload) {
+bool mqttPublishPacket(const String& /*fallbackTopic*/, const String& payload) {
     bool anyOk = false;
     for (size_t i = 0; i < mqttSlotCount; ++i) {
         auto& s = mqttSlots[i];
         if (!s.active || !s.client || !s.connected.load() || !s.cfg.pubPackets) continue;
-        if (esp_mqtt_client_publish(s.client, topic.c_str(), payload.c_str(),
+        const String brokerTopic = configManager.getResolvedPacketsTopic(s.cfg.iata);
+        if (esp_mqtt_client_publish(s.client, brokerTopic.c_str(), payload.c_str(),
                                     static_cast<int>(payload.length()), 0, 0) >= 0) {
             anyOk = true;
+            if (!s.cfg.iata.isEmpty()) {
+                Serial.printf("[MQTT][%u:%s] Packet -> %s\n",
+                              static_cast<unsigned>(i), s.cfg.name.c_str(), brokerTopic.c_str());
+            }
         }
     }
     return anyOk;
 }
 
-bool mqttPublishStatus(const String& topic, const String& payload) {
+bool mqttPublishStatus(const String& /*fallbackTopic*/, const String& payload) {
     bool anyOk = false;
     for (size_t i = 0; i < mqttSlotCount; ++i) {
         auto& s = mqttSlots[i];
         if (!s.active || !s.client || !s.connected.load() || !s.cfg.pubStatus) continue;
-        if (esp_mqtt_client_publish(s.client, topic.c_str(), payload.c_str(),
+        const String brokerTopic = configManager.getResolvedStatusTopic(s.cfg.iata);
+        if (esp_mqtt_client_publish(s.client, brokerTopic.c_str(), payload.c_str(),
                                     static_cast<int>(payload.length()), 0, 1) >= 0) {
             anyOk = true;
+            Serial.printf("[MQTT][%u:%s] Status (retain=1) -> %s\n",
+                          static_cast<unsigned>(i), s.cfg.name.c_str(), brokerTopic.c_str());
         }
     }
     return anyOk;
