@@ -29,8 +29,24 @@
 #define REPEATER_SESSION_TIMEOUT_MS 21600000UL  // 6 Stunden
 #endif
 
-#ifndef HEALTH_REQ_TIMEOUT_MS
-#define HEALTH_REQ_TIMEOUT_MS 10000UL
+#ifndef HEALTH_REQ_TIMEOUT_MIN_MS
+#define HEALTH_REQ_TIMEOUT_MIN_MS 4500UL
+#endif
+
+#ifndef HEALTH_REQ_TIMEOUT_MAX_MS
+#define HEALTH_REQ_TIMEOUT_MAX_MS 30000UL
+#endif
+
+#ifndef HEALTH_REQ_TIMEOUT_BASE_MS
+#define HEALTH_REQ_TIMEOUT_BASE_MS 4500UL
+#endif
+
+#ifndef HEALTH_REQ_TIMEOUT_PER_HOP_MS
+#define HEALTH_REQ_TIMEOUT_PER_HOP_MS 3000UL
+#endif
+
+#ifndef HEALTH_REQ_TIMEOUT_UNKNOWN_PATH_MS
+#define HEALTH_REQ_TIMEOUT_UNKNOWN_PATH_MS 12000UL
 #endif
 
 #ifndef HEALTH_RETRY_DELAY_MS
@@ -103,6 +119,7 @@ struct RepeaterCacheEntry {
     bool hasResult = false;
     bool online = false;
     uint32_t rttMs = 0;
+    uint32_t lastRttMs = 0;  // Geglaettete RTT (EMA) fuer dynamische Request-Timeouts
     float rssi = 0.0f;
     float snr = 0.0f;
     MeshCoreProto::RepeaterStatusData status;
@@ -171,10 +188,13 @@ public:
     int8_t getObserverBatteryPct() const { return MeshCoreProto::mvToLiIonPercent(_observerBattMv); }
     const String& getLastHealthCheckSummary() const { return _lastHealthCheckSummary; }
 
+    static constexpr uint8_t HOP_COUNT_UNKNOWN = 0xFF;
+
     // Wandelt ein Array aus 2-Byte-Hex-Hops (z. B. {"1A2B", "3C4D"}) in ein rohes uint8_t-Array um.
     static size_t encodePathToBytes(const std::vector<String>& path, uint8_t* outBuf, size_t maxBytes);
     static std::vector<String> mirrorPath(const std::vector<String>& path);
     static String formatPath(const std::vector<String>& path);
+    static uint32_t calcRepeaterTimeoutMs(uint8_t hopCount, uint32_t lastRttMs);
 
 private:
     enum class HealthState {
@@ -208,6 +228,8 @@ private:
 
     bool prepareCryptoForActiveRepeater();
     bool isSessionValid(const RepeaterCacheEntry& entry, unsigned long now) const;
+    uint8_t getActiveHopCountForTimeout(const RepeaterCacheEntry& session) const;
+    void updateRepeaterRtt(RepeaterCacheEntry& session, uint32_t measuredRttMs);
     void updateActivePathBuffers(const std::vector<String>& outboundPath);
     void commitWorkingPathOnSuccess(const MeshCoreProto::ResponseHeaderInfo& info, const uint8_t* packet);
     void handleReqTimeout(unsigned long now, HealthState sendState, const char* reqLabel);
@@ -277,6 +299,7 @@ private:
     bool _reloginAttemptedForReq = false;
     unsigned long _stateEnteredMs = 0;
     unsigned long _reqSentMs = 0;
+    uint32_t _activeReqTimeoutMs = HEALTH_REQ_TIMEOUT_UNKNOWN_PATH_MS;
 
     std::map<String, RepeaterCacheEntry> _repeaterCache;
 

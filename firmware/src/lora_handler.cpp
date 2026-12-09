@@ -359,6 +359,7 @@ void LoraHandler::handleHealthResponsePacket(const uint8_t* packet, size_t len, 
         session.last_login_ms = now;
         session.last_activity_ms = now;
         session.returnPathSynced = false;
+        updateRepeaterRtt(session, rttMs);
         commitWorkingPathOnSuccess(info, packet);
 
         const char* modeLabel = (isAdmin || !_activeRepeater.adminPass.isEmpty()) ? "Admin" : "Guest";
@@ -438,6 +439,7 @@ void LoraHandler::handleHealthResponsePacket(const uint8_t* packet, size_t len, 
         }
 
         session.last_activity_ms = now;
+        updateRepeaterRtt(session, rttMs);
         commitWorkingPathOnSuccess(info, packet);
         _activeResult.online = true;
         _activeResult.rttMs = rttMs;
@@ -461,6 +463,7 @@ void LoraHandler::handleHealthResponsePacket(const uint8_t* packet, size_t len, 
         _stateEnteredMs = now;
     } else if (_hcState == HealthState::WAIT_TELEMETRY) {
         session.last_activity_ms = now;
+        updateRepeaterRtt(session, rttMs);
         commitWorkingPathOnSuccess(info, packet);
         _activeResult.telemetryRaw.assign(body, body + bodyLen);
         Serial.printf("[HEALTH] Telemetrie-Antwort von '%s' (%u Bytes, RTT=%ums)\n",
@@ -484,6 +487,7 @@ void LoraHandler::handleHealthResponsePacket(const uint8_t* packet, size_t len, 
         _stateEnteredMs = now;
     } else if (_hcState == HealthState::WAIT_OWNER_INFO) {
         session.last_activity_ms = now;
+        updateRepeaterRtt(session, rttMs);
         commitWorkingPathOnSuccess(info, packet);
         String ownerInfo = MeshCoreProto::parseOwnerInfo(body, bodyLen);
         String key = _activeRepeater.pubkey;
@@ -596,11 +600,12 @@ void LoraHandler::processHealthStateMachine(unsigned long now) {
         }
 
         case HealthState::WAIT_LOGIN: {
-            if (now - _stateEnteredMs >= HEALTH_REQ_TIMEOUT_MS) {
+            if (now - _stateEnteredMs >= _activeReqTimeoutMs) {
                 _repeaterCache[_activeResult.repeaterPubkey].is_logged_in = false;
                 if (_loginAttempt < HEALTH_MAX_ATTEMPTS) {
-                    Serial.printf("[HEALTH] Login Timeout bei '%s' (Versuch %u/%u) -> Retry in %lus.\n",
+                    Serial.printf("[HEALTH] Login Timeout bei '%s' nach %lums (Versuch %u/%u) -> Retry in %lus.\n",
                                   _activeRepeater.name.c_str(),
+                                  static_cast<unsigned long>(_activeReqTimeoutMs),
                                   _loginAttempt, HEALTH_MAX_ATTEMPTS,
                                   HEALTH_RETRY_DELAY_MS / 1000UL);
                     EventLog::instance().logf("HEALTH", "warn", "%s Login Timeout (Versuch %u/%u) -> Retry in %lus",
@@ -671,7 +676,7 @@ void LoraHandler::processHealthStateMachine(unsigned long now) {
         }
 
         case HealthState::WAIT_STATUS: {
-            if (now - _stateEnteredMs >= HEALTH_REQ_TIMEOUT_MS) {
+            if (now - _stateEnteredMs >= _activeReqTimeoutMs) {
                 handleReqTimeout(now, HealthState::SEND_STATUS, "Status");
             }
             return;
@@ -693,7 +698,7 @@ void LoraHandler::processHealthStateMachine(unsigned long now) {
         }
 
         case HealthState::WAIT_TELEMETRY: {
-            if (now - _stateEnteredMs >= HEALTH_REQ_TIMEOUT_MS) {
+            if (now - _stateEnteredMs >= _activeReqTimeoutMs) {
                 handleReqTimeout(now, HealthState::SEND_TELEMETRY, "Telemetrie");
             }
             return;
@@ -713,7 +718,7 @@ void LoraHandler::processHealthStateMachine(unsigned long now) {
         }
 
         case HealthState::WAIT_OWNER_INFO: {
-            if (now - _stateEnteredMs >= HEALTH_REQ_TIMEOUT_MS) {
+            if (now - _stateEnteredMs >= _activeReqTimeoutMs) {
                 handleReqTimeout(now, HealthState::SEND_OWNER_INFO, "Owner-Info");
             }
             return;
@@ -816,6 +821,50 @@ bool LoraHandler::isSessionValid(const RepeaterCacheEntry& entry, unsigned long 
     return (now - entry.last_login_ms) < REPEATER_SESSION_TIMEOUT_MS;
 }
 
+uint32_t LoraHandler::calcRepeaterTimeoutMs(uint8_t hopCount, uint32_t lastRttMs) {
+    uint32_t timeoutMs = (hopCount == HOP_COUNT_UNKNOWN)
+                             ? HEALTH_REQ_TIMEOUT_UNKNOWN_PATH_MS
+                             : (HEALTH_REQ_TIMEOUT_BASE_MS +
+                                static_cast<uint32_t>(hopCount) * HEALTH_REQ_TIMEOUT_PER_HOP_MS);
+    if (lastRttMs > 0) {
+        const uint32_t rttTimeoutMs = static_cast<uint32_t>(lastRttMs * 2.2f) + 2000UL;
+        if (rttTimeoutMs > timeoutMs) {
+            timeoutMs = rttTimeoutMs;
+        }
+    }
+    if (timeoutMs < HEALTH_REQ_TIMEOUT_MIN_MS) {
+        timeoutMs = HEALTH_REQ_TIMEOUT_MIN_MS;
+    }
+    if (timeoutMs > HEALTH_REQ_TIMEOUT_MAX_MS) {
+        timeoutMs = HEALTH_REQ_TIMEOUT_MAX_MS;
+    }
+    return timeoutMs;
+}
+
+uint8_t LoraHandler::getActiveHopCountForTimeout(const RepeaterCacheEntry& session) const {
+    if (!_activeOutboundPath.empty()) {
+        return static_cast<uint8_t>(min<size_t>(_activeOutboundPath.size(), 254));
+    }
+    if (session.hasWorkingPath) {
+        return 0;
+    }
+    return HOP_COUNT_UNKNOWN;
+}
+
+void LoraHandler::updateRepeaterRtt(RepeaterCacheEntry& session, uint32_t measuredRttMs) {
+    if (measuredRttMs == 0) {
+        measuredRttMs = 1;
+    }
+    if (session.lastRttMs == 0) {
+        session.lastRttMs = measuredRttMs;
+    } else {
+        // Geglaetteter EMA-Wert (70% Bestand, 30% neue Messung)
+        session.lastRttMs = static_cast<uint32_t>(
+            lroundf(session.lastRttMs * 0.7f + measuredRttMs * 0.3f)
+        );
+    }
+}
+
 std::vector<String> LoraHandler::mirrorPath(const std::vector<String>& path) {
     std::vector<String> mirrored;
     mirrored.reserve(path.size());
@@ -885,8 +934,10 @@ void LoraHandler::handleReqTimeout(unsigned long now, HealthState sendState, con
             _retryTargetState = HealthState::SEND_LOGIN;
             _hcState = HealthState::RETRY_BACKOFF;
             _stateEnteredMs = now;
-            Serial.printf("[HEALTH] %s Timeout bei '%s' (%u/%u Retries erschoepft) -> Neu-Login in %lus.\n",
-                          reqLabel, _activeRepeater.name.c_str(), failedAttempt, HEALTH_MAX_ATTEMPTS,
+            Serial.printf("[HEALTH] %s Timeout bei '%s' nach %lums (%u/%u Retries erschoepft) -> Neu-Login in %lus.\n",
+                          reqLabel, _activeRepeater.name.c_str(),
+                          static_cast<unsigned long>(_activeReqTimeoutMs),
+                          failedAttempt, HEALTH_MAX_ATTEMPTS,
                           HEALTH_RETRY_DELAY_MS / 1000UL);
             EventLog::instance().logf("HEALTH", "warn", "%s %s Timeout (%u/%u) -> Neu-Login",
                                       _activeRepeater.name.c_str(), reqLabel, failedAttempt, HEALTH_MAX_ATTEMPTS);
@@ -894,8 +945,10 @@ void LoraHandler::handleReqTimeout(unsigned long now, HealthState sendState, con
             _retryTargetState = sendState;
             _hcState = HealthState::RETRY_BACKOFF;
             _stateEnteredMs = now;
-            Serial.printf("[HEALTH] %s Timeout bei '%s' (Versuch %u/%u, Session bleibt aktiv) -> Retry in %lus.\n",
-                          reqLabel, _activeRepeater.name.c_str(), failedAttempt, HEALTH_MAX_ATTEMPTS,
+            Serial.printf("[HEALTH] %s Timeout bei '%s' nach %lums (Versuch %u/%u, Session bleibt aktiv) -> Retry in %lus.\n",
+                          reqLabel, _activeRepeater.name.c_str(),
+                          static_cast<unsigned long>(_activeReqTimeoutMs),
+                          failedAttempt, HEALTH_MAX_ATTEMPTS,
                           HEALTH_RETRY_DELAY_MS / 1000UL);
             EventLog::instance().logf("HEALTH", "warn", "%s %s Timeout (Versuch %u/%u) -> Retry",
                                       _activeRepeater.name.c_str(), reqLabel, failedAttempt, HEALTH_MAX_ATTEMPTS);
@@ -955,7 +1008,23 @@ bool LoraHandler::sendLoginReq(const RepeaterConfig& repeater) {
         return false;
     }
 
+    const auto& session = _repeaterCache[_activeResult.repeaterPubkey];
+    const uint8_t hopCount = getActiveHopCountForTimeout(session);
+    _activeReqTimeoutMs = calcRepeaterTimeoutMs(hopCount, session.lastRttMs);
+
     const char* modeLabel = repeater.adminPass.isEmpty() ? "Guest" : "Admin";
+    if (hopCount == HOP_COUNT_UNKNOWN) {
+        Serial.printf("[REPEATER] %s: Login-Request gesendet (Hops=unbekannt, RTT=%lums, Timeout=%lums)\n",
+                      repeater.name.c_str(),
+                      static_cast<unsigned long>(session.lastRttMs),
+                      static_cast<unsigned long>(_activeReqTimeoutMs));
+    } else {
+        Serial.printf("[REPEATER] %s: Login-Request gesendet (Hops=%u, RTT=%lums, Timeout=%lums)\n",
+                      repeater.name.c_str(),
+                      static_cast<unsigned>(hopCount),
+                      static_cast<unsigned long>(session.lastRttMs),
+                      static_cast<unsigned long>(_activeReqTimeoutMs));
+    }
     Serial.printf("[HEALTH] Sende ANON_REQ Login (%s) an '%s' (Versuch %u/%u, %uB, hdr=0x%02X, path_len=0x%02X)\n",
                   modeLabel,
                   repeater.name.c_str(),
@@ -1039,9 +1108,27 @@ bool LoraHandler::sendMeshCoreRequest(uint8_t reqType, const uint8_t* extraData,
         return false;
     }
 
+    const auto& session = _repeaterCache[_activeResult.repeaterPubkey];
+    const uint8_t hopCount = getActiveHopCountForTimeout(session);
+    _activeReqTimeoutMs = calcRepeaterTimeoutMs(hopCount, session.lastRttMs);
+
     const char* reqName = (reqType == MeshCoreProto::REQ_TYPE_GET_STATUS)
                               ? "Status"
                               : (reqType == MeshCoreProto::REQ_TYPE_GET_TELEMETRY_DATA ? "Telemetrie" : "Owner-Info");
+    if (hopCount == HOP_COUNT_UNKNOWN) {
+        Serial.printf("[REPEATER] %s: %s-Request gesendet (Hops=unbekannt, RTT=%lums, Timeout=%lums)\n",
+                      _activeRepeater.name.c_str(),
+                      reqName,
+                      static_cast<unsigned long>(session.lastRttMs),
+                      static_cast<unsigned long>(_activeReqTimeoutMs));
+    } else {
+        Serial.printf("[REPEATER] %s: %s-Request gesendet (Hops=%u, RTT=%lums, Timeout=%lums)\n",
+                      _activeRepeater.name.c_str(),
+                      reqName,
+                      static_cast<unsigned>(hopCount),
+                      static_cast<unsigned long>(session.lastRttMs),
+                      static_cast<unsigned long>(_activeReqTimeoutMs));
+    }
     Serial.printf("[HEALTH] Sende MeshCore %s (0x%02X) an '%s' (Versuch %u/%u, %uB, %u Hops, %s, tag=%lu)\n",
                   reqName,
                   reqType,

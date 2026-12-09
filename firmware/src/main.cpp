@@ -419,6 +419,18 @@ void handleSerialCommandLine(const String& rawLine) {
         return;
     }
 
+    if (line == "CM_FETCH") {
+        const auto res = loraHandler.triggerAllRepeatersCheck(true);
+        if (res == HealthTriggerResult::STARTED) {
+            Serial.println("CM_FETCH_OK");
+        } else if (res == HealthTriggerResult::ALREADY_BUSY) {
+            Serial.println("CM_FETCH_BUSY");
+        } else {
+            Serial.println("CM_FETCH_NO_TARGETS");
+        }
+        return;
+    }
+
     if (line.startsWith("CM_CFG_SET ")) {
         String jsonPart = line.substring(11);
         jsonPart.trim();
