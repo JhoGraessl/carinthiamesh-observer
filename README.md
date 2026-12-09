@@ -1,130 +1,108 @@
 # CarinthiaMesh Observer
 
-ESP32-S3 Firmware für einen **passiven MeshCore/CoreScope-Observer** kombiniert mit einem **aktiven, stündlichen Repeater-Health-Checker** über fixe 2-Byte-Pfade.
+ESP32-S3 Firmware für einen **passiven MeshCore/CoreScope-Observer** kombiniert mit einem **aktiven Repeater-Health-Monitor**, **Multi-Broker MQTT-Bridge** und **lokaler Web-UI**.
 
-## 1. Überblick
+> **CarinthiaMesh Ökosystem:**  
+> Dieses Repository enthält die **ESP32-Firmware** (inkl. LittleFS Web-UI). Das zugehörige Server- & Frontend-Gegenstück ist **[carinthiamesh-health-addon](https://github.com/JhoGraessl/carinthiamesh-health-addon)**:
+> - **Observer (`carinthiamesh-observer`):** Empfängt LoRa-Pakete auf EU868, fragt konfigurierte MeshCore-Repeater periodisch ab und sendet Pakete + Health-Telemetrie per MQTT.
+> - **Addon & Web-Flasher ([carinthiamesh-health-addon](https://github.com/JhoGraessl/carinthiamesh-health-addon)):** Sammelt die MQTT-Health-Daten in SQLite (35 Tage Retention), integriert das Health-Dashboard (24h / 7d / 30d Charts) in **map.carinthiamesh.com** und hostet den Browser-Web-Flasher unter **[map.carinthiamesh.com/flasher](https://map.carinthiamesh.com/flasher)**.
 
-Der CarinthiaMesh Observer empfängt im Dauerbetrieb alle LoRa-Pakete auf der EU868-MeshCore-Frequenz (`869.618 MHz`, BW `62.5 kHz`, SF `8`, CR `8`) und leitet sie im MeshCore-MQTT-Standard an **CoreScope** weiter. Parallel dazu fragt ein nicht-blockierender Scheduler stündlich (oder manuell per Web-UI/API) konfigurierte MeshCore-Repeater direkt über definierte 2-Byte-Hop-Pfade ab und publiziert Status, Telemetrie und Owner-Info per MQTT (`retain = 1`).
+---
 
-## 2. Features
+## Features
 
-- **Passiver LoRa-RX-Observer & Heartbeat für CoreScope:**
-  - ESP-IDF `esp_mqtt_client` mit konfigurierbarem Transport: `tcp` (`mqtt://`), `tls` (`mqtts://`), `ws` (`ws://`), `wss` (`wss://`) inkl. WebSocket-Pfad, Keepalive und optionalem TLS-Skip-Verify.
-  - Automatische Ed25519-Keypair-Generierung beim Erststart über den ESP32 Hardware-RNG (`esp_fill_random`).
-  - Passiver RX-Observer bleibt während laufender Health-Checks und Wartezeiten vollständig aktiv.
-- **Aktive MeshCore-Repeater-Abfragen (Gast- oder Admin-Modus):**
-  - `ROUTE_TYPE_DIRECT` mit 2-Byte-Hop-Encoding (`path_len = 0x40 | hop_count`).
-  - X25519 Shared Secret + AES-128-ECB + 2-Byte HMAC-SHA256.
-  - Vollständiger Ablauf pro Repeater: `ANON_REQ` Login (`0x07`, leer = Gastmodus) → `Status` (`0x01`) → `CayenneLPP Telemetrie` (`0x03`) → `Owner Info` (`0x07`, alle 24h oder bei manuellem Fetch).
-  - Automatisches Re-Login bei abgelaufener Session, bis zu 5 Versuche pro Schritt (10s Timeout, 3s Retry-Pause) und strikt sequenzielle Queue mit 2s Airtime-Cooldown zwischen Repeatern.
-- **Abgeleitete Metriken:**
-  - Berechnung von **TX/RX Duty Cycle (%)** aus Airtime und Uptime.
-  - **1S Li-Ion/LiPo Akkustand (%)** über stückweise lineare Interpolation (`3300 mV` bis `4200 mV`).
-- **Lokales Webinterface (CarinthiaMesh Dark Theme):**
-  - Kein externes CDN, direkt aus LittleFS ausgeliefert; Fallback-AP `CarinthiaMesh-Setup` (`192.168.4.1`) wenn kein WLAN konfiguriert ist oder nach 30s keine Verbindung besteht.
-  - 3 Tabs: **Status** (Live-Repeater-Tabelle mit aufklappbaren Details & Manual Fetch), **Live-Log** (50-Einträge-Ringbuffer mit 2s-Polling & Filtern) und **Konfiguration** (inkl. clientseitigem CoreScope-Repeater-Picker).
+- **Symmetrische Repeater-Abfragen & Session-Erhalt:**
+  - `ROUTE_TYPE_DIRECT` mit 2-Byte-Hop-Encoding, X25519 Shared Secret, AES-128-ECB und 2-Byte HMAC-SHA256.
+  - Nach `Login OK` wird einmalig `PAYLOAD_TYPE_PATH` (`0x08`) mit gespiegeltem Rückweg gesendet; bestehende Repeater-Sessions bleiben erhalten (erst REQ-Retries vor einem Re-Login).
+  - Dynamische, **hop- und RTT-basierte Timeouts** sowie sequenzielle Check-Queue, während der passive LoRa-RX-Observer durchgehend aktiv bleibt.
+  - Erfasst Status (`batt_mv`, `batt_pct`, `uptime_s`, `noise_floor`, `tx/rx_duty_cycle_pct`, Flood/Direct-Statistik), CayenneLPP-Telemetrie (`temp_c`, `humidity`, `pressure_hpa`) und Owner-Info.
+- **Multi-Broker MQTT:**
+  - ESP-IDF `esp_mqtt_client` mit Unterstützung für **TCP (`mqtt://`), TLS (`mqtts://`), WebSockets (`ws://`) und WSS (`wss://`)** inkl. Zertifikatsprüfung.
+  - Mehrere parallele Broker mit jeweils eigenem **Broker-IATA-Code** und konfigurierbaren Topics (`meshcore/{IATA}/{PUBLIC_KEY}/...` & `carinthiamesh/health/<pubkey>`).
+- **Lokale Web-UI & Config-Management:**
+  - Direkt aus LittleFS ausgeliefert (kein externes CDN, CarinthiaMesh Dark-Theme) mit Fallback-AP `CarinthiaMesh-Setup` (`192.168.4.1`).
+  - Live-Status, Repeater-Tabelle mit manuellem Health-Trigger, Event-Log-Ringbuffer sowie **Config-Backup & -Restore als JSON** (inkl. Erhalt der generierten Ed25519-Keys).
+- **OLED-Display (Heltec V3):**
+  - 128×64 SSD1306 Statusseiten (System/WLAN/MQTT, LoRa-Statistik, Repeater-Übersicht) umschaltbar per PRG-Button und **einstellbarem OLED-Screensaver-Speed** gegen Einbrennen.
 
-## 3. Hardware
+---
 
-Zielplattform: **Seeed Studio XIAO ESP32-S3** + **Wio-SX1262** (B2B-Kit, 1.8V TCXO auf DIO3).
+## Unterstützte Hardware
 
-| Signal | GPIO | Beschreibung |
-| :--- | :---: | :--- |
-| `LORA_SCK` | `7` | SPI Clock |
-| `LORA_MISO` | `8` | SPI MISO |
-| `LORA_MOSI` | `9` | SPI MOSI |
-| `LORA_CS` | `41` | SPI Chip Select (NSS) |
-| `LORA_RST` | `42` | SX1262 Reset |
-| `LORA_BUSY` | `40` | SX1262 Busy |
-| `LORA_DIO1` | `39` | SX1262 IRQ (RX Done) |
-| `LORA_RF_SW` | `38` | RF-Switch RX Enable (TX via DIO2) |
+Funkparameter (EU868 MeshCore): `869.618 MHz`, BW `62.5 kHz`, SF `8`, CR `8`, Sync Word `0x12`, Preamble `16`, TX Power `22 dBm`.
 
-- **Funkparameter:** `869.618 MHz`, BW `62.5 kHz`, SF `8`, CR `8`, Sync Word `0x12`, Preamble `16`, TX Power `22 dBm`.
-- **Serial Monitor:** `115200` Baud über USB-CDC (`ARDUINO_USB_CDC_ON_BOOT=1`).
+| Board | PlatformIO Target | Chip / Funk | Ausstattung | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **Heltec WiFi LoRa 32 V3** | `heltec_v3` | ESP32-S3 + SX1262 | 0,96" OLED (SSD1306), PRG-Button, Status-LED, Akku-ADC | ✅ **Getestet** |
+| **Seeed XIAO ESP32-S3** + Wio-SX1262 | `xiao_esp32s3` | ESP32-S3 + SX1262 | Headless, Status-LED, natives USB-CDC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* |
+| **Seeed XIAO ESP32-S3 (Mock)** | `xiao_esp32s3_mock` | ESP32-S3 (ohne Funk) | Entwickler-Target (`MOCK_LORA=1`, 60 s Check-Intervall) | ⚠️ **Vorbereitet / Entwickler-Mock** |
 
-## 4. Build & Flash (PlatformIO)
+---
 
-```bash
-# Firmware kompilieren & flashen
-pio run -d firmware -e xiao_esp32s3 -t upload
+## Installation
 
-# LittleFS (Web-UI + optionale lokale config.json) bauen & flashen
-pio run -d firmware -e xiao_esp32s3 -t uploadfs
+### Empfohlen: Web-Flasher (Browser)
 
-# Mock-Build ohne Funkhardware (DMOCK_LORA=1, 60s Check-Intervall)
-pio run -d firmware -e xiao_esp32s3_mock
+Am einfachsten direkt im Chrome oder Edge über den offiziellen CarinthiaMesh Web-Flasher:
+
+👉 **[https://map.carinthiamesh.com/flasher](https://map.carinthiamesh.com/flasher)**
+
+1. Board per USB-Datenkabel verbinden und im Flasher auswählen.
+2. Gewünschtes Release wählen und **„Firmware flashen“** klicken (schreibt das komplette 8-MB-Merged-Image inkl. LittleFS & MD5-Prüfung).
+3. Direkt anschließend im Abschnitt **„4. Gerät konfigurieren“** WLAN, Observer-Name, Owner Public Key und MQTT per USB-Serial einrichten (oder ein vorhandenes JSON-Backup einspielen).
+
+### Entwickler-Weg: PlatformIO (CLI)
+
+```powershell
+# 1. Firmware kompilieren & auf Heltec V3 flashen
+pio run -d firmware -e heltec_v3 -t upload
+
+# 2. LittleFS (Web-UI + optionale lokale config.json) bauen & flashen
+pio run -d firmware -e heltec_v3 -t uploadfs
+
+# 3. Seriellen Monitor starten (ohne Reset via --rts 0 --dtr 0)
+pio device monitor -d firmware -e heltec_v3 --baud 115200 --rts 0 --dtr 0
 ```
 
-> **Hinweis zur Konfiguration bei `uploadfs`:** `firmware/data/config.json` steht in `.gitignore`. Du kannst [firmware/data/config.example.json](firmware/data/config.example.json) lokal nach `firmware/data/config.json` kopieren und anpassen — so bleibt deine Konfiguration auch beim erneuten `uploadfs` erhalten, ohne dass Zugangsdaten oder Private Keys im Git landen.
+> **Hinweis zu `uploadfs`:** `firmware/data/config.json` ist in `.gitignore` ausgeschlossen. Kopiere [firmware/data/config.example.json](firmware/data/config.example.json) bei Bedarf lokal nach `firmware/data/config.json`, damit deine Konfiguration bei einem `uploadfs` nicht überschrieben wird.
 
-## 5. MQTT-Topics & Payload-Beispiele
+Für andere Targets einfach `-e xiao_esp32s3` (oder `-e xiao_esp32s3_mock`) verwenden. Ein reiner Build-Check aller Targets erfolgt mit:
 
-Die Platzhalter `{IATA}` und `{PUBLIC_KEY}` werden beim Publishen automatisch aus der Konfiguration ersetzt.
-
-- **Status (Heartbeat, alle 5 Min., `retain = 1`):** `meshcore/{IATA}/{PUBLIC_KEY}/status`
-  - Felder: `status`, `origin`, `origin_id`, `timestamp` (ISO-8601 UTC), `model`, `firmware_version`, `client_version`, `radio` (`869.618,62.5,8,8`).
-- **Packets (LoRa RX, `retain = 0`):** `meshcore/{IATA}/{PUBLIC_KEY}/packets`
-  - Felder: `origin`, `origin_id`, `timestamp` (ISO-8601 UTC), `type: "PACKET"`, `direction: "rx"`, `raw` (Hex), `SNR`, `RSSI`.
-- **Repeater Health (`retain = 1`):** `carinthiamesh/health/<pubkey>`
-
-```json
-{
-  "pubkey": "A1B2C3D4E5F6...",
-  "name": "OE8XKR-Dobratsch",
-  "observer_id": "0123456789ABCDEF...",
-  "timestamp": "2026-12-06T17:30:00Z",
-  "online": true,
-  "rtt_ms": 340,
-  "rssi": -82.5,
-  "snr": 6.25,
-  "status": {
-    "batt_mv": 4071,
-    "batt_pct": 91,
-    "tx_queue_len": 0,
-    "noise_floor": -114,
-    "last_rssi": -84,
-    "last_snr": 5.75,
-    "packets_recv": 1420,
-    "packets_sent": 980,
-    "air_time_s": 1450,
-    "rx_air_time_s": 22380,
-    "uptime_s": 1209600,
-    "sent_flood": 610,
-    "sent_direct": 370,
-    "recv_flood": 1020,
-    "recv_direct": 400,
-    "err_events": 0,
-    "direct_dups": 4,
-    "flood_dups": 19,
-    "tx_duty_cycle_pct": 0.12,
-    "rx_duty_cycle_pct": 1.85
-  },
-  "telemetry": {
-    "temp_c": 12.4,
-    "humidity": 54.5,
-    "voltage_v": 4.12,
-    "raw_hex": "0167007C01686D0274019C"
-  },
-  "owner_info": "OE8XKR CarinthiaMesh"
-}
+```powershell
+pio run -d firmware -e heltec_v3 -e xiao_esp32s3 -e xiao_esp32s3_mock
 ```
 
-## 6. Web-API
+---
 
+## Konfiguration & USB-Serial-Protokoll (`115200` Baud)
+
+Neben dem lokalen Webinterface unterstützt die Firmware ein schlankes Zeilen-Protokoll über USB-Serial (`115200` Baud, `\n`-terminiert), das auch vom Web-Flasher genutzt wird:
+
+| Befehl | Funktion |
+| :--- | :--- |
+| `CM_CFG_GET` | Gibt die aktuelle Konfiguration als JSON zwischen den Markern `CM_CFG_BEGIN` und `CM_CFG_END` aus. |
+| `CM_CFG_SET <json>` | Übernimmt die übergebenen JSON-Felder (Teil-Update oder Voll-Restore) und speichert sie persistent in `/config.json`. |
+| `CM_REBOOT` | Startet den ESP32-S3 sauber neu. |
+
+- **Backup-Format (`observer-config-<name>.json`):** Enthält alle Geräte-, WLAN-, MQTT-, Repeater- und Display-Einstellungen sowie das Ed25519-Keypair, sodass beim Umzug oder nach einem Full-Erase die Observer-Identität vollständig erhalten bleibt.
+
+---
+
+## MQTT-Topics & Lokale Web-API
+
+### MQTT-Topics
+- **Observer Heartbeat** (`retain = 1`, alle 5 Min.): `meshcore/{IATA}/{PUBLIC_KEY}/status`
+- **LoRa RX Pakete** (`retain = 0`): `meshcore/{IATA}/{PUBLIC_KEY}/packets`
+- **Repeater Health** (`retain = 1`): `carinthiamesh/health/<pubkey>`
+
+### Lokale Web-API
 | Methode | Endpoint | Beschreibung |
 | :--- | :--- | :--- |
 | `GET` | `/api/status` | Systemstatus, WLAN/MQTT/LoRa-Infos sowie Live-Status & Telemetrie aller Repeater |
-| `GET` | `/api/config` | Aktuelle Konfiguration als JSON (`private_key` wird nie ausgeliefert) |
-| `POST` | `/api/config` | Konfiguration validieren (inkl. 2-Byte-Hop-Prüfung) und in `/config.json` speichern |
-| `GET` | `/api/logs` | Letzte 50 Events aus dem RAM-Ringbuffer (`RX`, `HEALTH`, `MQTT`, `SYS`) |
-| `POST` | `/api/health/trigger?pubkey=<hex>` | Sofortigen Health-Check (inkl. Owner Info) für einen einzelnen Repeater starten |
-| `POST` | `/api/health/trigger_all` | Alle aktivierten Repeater sequenziell in die Health-Check-Queue legen |
+| `GET` | `/api/config` | Aktuelle Konfiguration als JSON (`private_key` wird im Web-API nicht ausgeliefert) |
+| `POST` | `/api/config` | Konfiguration validieren und in `/config.json` speichern |
+| `GET` | `/api/logs` | Letzte Events aus dem RAM-Ringbuffer (`RX`, `HEALTH`, `MQTT`, `SYS`) |
+| `POST` | `/api/health/trigger?pubkey=<hex>` | Sofortigen Health-Check für einen einzelnen Repeater starten |
+| `POST` | `/api/health/trigger_all` | Alle aktivierten Repeater in die Health-Check-Queue legen |
 | `POST` | `/api/keygen` | Neues Ed25519-Keypair generieren und speichern |
 | `POST` | `/api/reboot` | Verzögerter Neustart des ESP32-S3 |
-
-## 7. Status / Roadmap
-
-- **Aktueller Stand:** Firmware (`v0.1.0-esp32s3`) inklusive CoreScope-Observer, aktivem MeshCore-Repeater-Health-Checker, CayenneLPP-Decoder und Webinterface ist lauffähig.
-- **Nächste Schritte:**
-  - Produktives Deployment des **WebFlashers** über GitHub Pages (`.github/workflows/build.yml` und `webflasher/` sind bereits vorbereitet).
-  - **CoreScope-Health-Addon** zur Visualisierung und Auswertung der `carinthiamesh/health/<pubkey>`-Daten.
