@@ -25,19 +25,23 @@ constexpr uint8_t MENU_ITEMS = 8;
 void DisplayManager::begin(ConfigManager* configManager) {
     _configManager = configManager;
 
-    // 1. Vext einschalten (Active LOW am Heltec V3) + Stabilisierungszeit
+    // 1. Vext einschalten (falls vorhanden, Active LOW am Heltec V3/V4) + Stabilisierungszeit
+#if defined(VEXT_PIN) && (VEXT_PIN >= 0)
     pinMode(VEXT_PIN, OUTPUT);
     digitalWrite(VEXT_PIN, LOW);
     delay(100);
+#endif
 
-    // 2. Manueller Hardware-Reset-Puls auf OLED_RST
+    // 2. Manueller Hardware-Reset-Puls auf OLED_RST (falls vorhanden)
+#if defined(OLED_RST) && (OLED_RST >= 0)
     pinMode(OLED_RST, OUTPUT);
     digitalWrite(OLED_RST, LOW);
     delay(20);
     digitalWrite(OLED_RST, HIGH);
     delay(50);
+#endif
 
-    // 3. I2C explizit auf OLED_SDA (17) / OLED_SCL (18) initialisieren
+    // 3. I2C explizit auf OLED_SDA / OLED_SCL initialisieren
     Wire.begin(OLED_SDA, OLED_SCL);
     Wire.setClock(OLED_I2C_CLOCK_HZ);
 

@@ -49,6 +49,15 @@ bool LoraHandler::begin() {
 #else
     Serial.printf("[LORA] Initialisiere SX1262 (%s)...\n", HARDWARE_MODEL);
 
+#if defined(LORA_PA_POWER_PIN) && (LORA_PA_POWER_PIN >= 0)
+    pinMode(LORA_PA_POWER_PIN, OUTPUT);
+    digitalWrite(LORA_PA_POWER_PIN, HIGH);
+#endif
+#if defined(LORA_PA_EN_PIN) && (LORA_PA_EN_PIN >= 0)
+    pinMode(LORA_PA_EN_PIN, OUTPUT);
+    digitalWrite(LORA_PA_EN_PIN, HIGH);
+#endif
+
     SPI.begin(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_CS);
 
     _module = new Module(LORA_CS, LORA_DIO1, LORA_RST, LORA_BUSY, SPI);
@@ -1594,9 +1603,13 @@ void LoraHandler::sampleNoiseFloor(unsigned long now) {
 
 uint16_t LoraHandler::readBatteryAdcAvg(bool ctrlHigh) const {
 #if HAS_BATT_ADC
+#if defined(BATT_ADC_CTRL) && (BATT_ADC_CTRL >= 0)
     pinMode(BATT_ADC_CTRL, OUTPUT);
     digitalWrite(BATT_ADC_CTRL, ctrlHigh ? HIGH : LOW);
     delay(5);
+#else
+    (void)ctrlHigh;
+#endif
 
     analogReadResolution(12);
     analogSetPinAttenuation(BATT_ADC_PIN, ADC_11db);
@@ -1606,8 +1619,10 @@ uint16_t LoraHandler::readBatteryAdcAvg(bool ctrlHigh) const {
         sumMv += analogReadMilliVolts(BATT_ADC_PIN);
     }
 
+#if defined(BATT_ADC_CTRL) && (BATT_ADC_CTRL >= 0)
     // Ctrl wieder abschalten (High-Z), um keinen Ruhestrom ueber den Teiler zu ziehen
     pinMode(BATT_ADC_CTRL, INPUT);
+#endif
 
     const float avgPinMv = static_cast<float>(sumMv) / 8.0f;
     return static_cast<uint16_t>(lroundf(avgPinMv * BATT_DIVIDER));

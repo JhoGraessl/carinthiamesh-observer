@@ -34,6 +34,9 @@ Funkparameter (EU868 MeshCore): `869.618 MHz`, BW `62.5 kHz`, SF `8`, CR `8`, Sy
 | Board | PlatformIO Target | Chip / Funk | Ausstattung | Status |
 | :--- | :--- | :--- | :--- | :--- |
 | **Heltec WiFi LoRa 32 V3** | `heltec_v3` | ESP32-S3 + SX1262 | 0,96" OLED (SSD1306), PRG-Button, Status-LED, Akku-ADC | ✅ **Getestet** |
+| **Heltec WiFi LoRa 32 V4** | `heltec_v4` | ESP32-S3 + SX1262 + PA/FEM | 0,96" OLED (SSD1306), externer PA/FEM, PRG-Button, Status-LED, Akku-ADC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* |
+| **Heltec Wireless Stick Lite V3** | `heltec_wsl3` | ESP32-S3 + SX1262 | Headless (kompakt), PRG-Button, Status-LED, Akku-ADC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* |
+| **LilyGO T3-S3 (SX1262)** | `lilygo_t3s3` | ESP32-S3 + SX1262 | 0,96" OLED (SSD1306), BOOT-Button, Status-LED, Akku-ADC, USB-CDC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* |
 | **Seeed XIAO ESP32-S3** + Wio-SX1262 | `xiao_esp32s3` | ESP32-S3 + SX1262 | Headless, Status-LED, natives USB-CDC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* |
 | **Seeed XIAO ESP32-S3 (Mock)** | `xiao_esp32s3_mock` | ESP32-S3 (ohne Funk) | Entwickler-Target (`MOCK_LORA=1`, 60 s Check-Intervall) | ⚠️ **Vorbereitet / Entwickler-Mock** |
 
@@ -66,10 +69,10 @@ pio device monitor -d firmware -e heltec_v3 --baud 115200 --rts 0 --dtr 0
 
 > **Hinweis zu `uploadfs`:** `firmware/data/config.json` ist in `.gitignore` ausgeschlossen. Kopiere [firmware/data/config.example.json](firmware/data/config.example.json) bei Bedarf lokal nach `firmware/data/config.json`, damit deine Konfiguration bei einem `uploadfs` nicht überschrieben wird.
 
-Für andere Targets einfach `-e xiao_esp32s3` (oder `-e xiao_esp32s3_mock`) verwenden. Ein reiner Build-Check aller Targets erfolgt mit:
+Für andere Targets einfach `-e heltec_v4`, `-e heltec_wsl3`, `-e lilygo_t3s3` oder `-e xiao_esp32s3` verwenden. Ein reiner Build-Check aller Targets erfolgt mit:
 
 ```powershell
-pio run -d firmware -e heltec_v3 -e xiao_esp32s3 -e xiao_esp32s3_mock
+pio run -d firmware -e heltec_v3 -e heltec_wsl3 -e heltec_v4 -e lilygo_t3s3 -e xiao_esp32s3 -e xiao_esp32s3_mock
 ```
 
 ---
