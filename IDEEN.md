@@ -28,4 +28,12 @@ Sammelstelle für Feature-Ideen, Community-Wünsche und geplante Erweiterungen.
 - **Ansatz:** Hybrid-Mosaic aus **BEV 1 m / 10 m DGM (AT)** + **ARSO LiDAR 1 m (SLO)** + **Copernicus GLO-30 (IT/Fallback)** ins SRTM1-`.hgt.gz`-Format (30 m) für die Kernkacheln (`N46E013`, `N46E014`, `N47E013`, `N47E014`) rendern und lokal im bestehenden Container (ohne eigenes Repo) über `terrain.tileUrl` bereitstellen.
 
 ## 4. Gemeinsame GitHub Organization (`github.com/carinthiamesh`)
-- Optionaler späterer Transfer von `carinthiamesh-observer` und `carinthiamesh-health-addon` unter die gemeinsame Community-Org (`github.com/carinthiamesh`) für gemeinsame Maintainer-Rechte und einheitliche URLs (alte `JhoGraessl/...`-Links werden von GitHub automatisch weitergeleitet).
+- ✅ Erledigt (`observer-firmware`, `observer-docker-bridge`, `health-addon`, `carinthiamesh-map-addons`, `carinthiamesh-wiki`).
+
+## 5. CoreScope Benutzerkonten & E-Mail-Benachrichtigungen (Brevo)
+- **Ziel:** Community-Mitglieder können eigene Repeater/Nodes beobachten und erhalten automatisch E-Mails bei Offline-/Online-Wechsel oder schwachem Akku (`adaptiveOffline`), Admins zusätzlich bei Observer-Ausfällen; außerdem Channel-Key-Vorschläge per Freigabe.
+- **Benötigte Angaben für die Einrichtung in `/opt/corescope-master/config.json` (`userManagement`):**
+  1. `brevoApiKey` (`xkeysib-...` aus Brevo → *SMTP & API → API Keys*, 300 Mails/Tag kostenlos)
+  2. `fromEmail` (in Brevo verifizierte Absender-Adresse, z. B. `noreply@carinthiamesh.com`)
+  3. `adminEmails` (Admin-E-Mail-Adresse(n) für Admin-Rechte auf `map.carinthiamesh.com`)
+- **Weitere Einstellungen:** `publicBaseUrl: "https://map.carinthiamesh.com"`, `fromName: "CarinthiaMesh"`, `notifications.enabled: true` + `adaptiveOffline.enabled: true`, `channelProposals.enabled: true`.
