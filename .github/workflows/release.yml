@@ -77,6 +77,8 @@ jobs:
           pio run -d firmware -e ${{ matrix.env }} -t buildfs
 
       - name: Merge flashable binary
+        env:
+          PLATFORMIO_BUILD_FLAGS: -DFW_VERSION=\"${{ steps.ver.outputs.version }}\"
         run: |
           python3 scripts/merge_bin.py "${{ matrix.env }}" "${{ steps.ver.outputs.version }}" "dist" "pio"
 
