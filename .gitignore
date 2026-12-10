@@ -22,6 +22,3 @@ Thumbs.db
 *.swp
 *.swo
 *~
-
-# Generiertes Web-UI-Header (aus firmware/data/index.html)
-firmware/src/generated/
