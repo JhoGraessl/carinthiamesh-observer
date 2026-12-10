@@ -100,5 +100,6 @@ private:
     bool _markerFound = false;
     bool _markerMismatch = false;
     String _markerEnv;
+    String _markerVersion;
     String _scanTail;  // Ueberlappung zwischen Chunks fuer Marker-Suche
 };

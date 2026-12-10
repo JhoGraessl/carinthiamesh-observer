@@ -90,6 +90,7 @@ Nach der ersten Installation per USB lassen sich Updates ohne Kabel einspielen. 
   ```
 - **Absicherung:** Optionales OTA-Passwort (min. 8 Zeichen, gesalzen gehasht gespeichert). Ohne Passwort ist OTA nur im Heimnetz (STA) moeglich, nie ueber den offenen Setup-AP. Passwort und Update-Quelle sind nur ueber den OTA-Bereich (mit aktuellem Passwort) oder per USB aenderbar, nicht ueber `/api/config`. Vergessenes Passwort per USB zuruecksetzen: `CM_CFG_SET {"ota_password":""}`.
 - **Rollback:** Eine neue Firmware startet im Probebetrieb und wird erst nach 60 s stabilem Lauf mit WLAN-Verbindung bestaetigt. Stuerzt sie ab oder kommt innerhalb von 3 Minuten nicht ins WLAN, bootet automatisch wieder die vorherige Version.
+  > **Hinweis:** Jeder Neustart in diesem Probebetrieb fuehrt zum Rollback. Boards mit nativem USB (Heltec V4, XIAO, LilyGO) werden beim Oeffnen des seriellen Ports zurueckgesetzt – den Monitor in der ersten Minute nach einem Update nur mit `--rts 0 --dtr 0` oeffnen.
 - **LilyGO T3-S3:** Nutzt `huge_app.csv` mit nur einem App-Slot. OTA ist dort nicht verfuegbar, Updates weiterhin per USB / Web-Flasher.
 - `uploadfs` (LittleFS) ist nur per USB moeglich, da es `/config.json` ueberschreiben wuerde.
 
@@ -135,6 +136,12 @@ Neben dem lokalen Webinterface unterstützt die Firmware ein schlankes Zeilen-Pr
 | `POST` | `/api/ota/settings` | `{"new_password": "...", "ota_url": "https://..."}` setzen¹ |
 
 ¹ Header `X-OTA-Password: <passwort>`, falls ein OTA-Passwort gesetzt ist; ohne Passwort nur im STA-Modus erlaubt.
+
+---
+
+## Änderungen
+
+Alle Versionen und Änderungen: siehe **[CHANGELOG.md](CHANGELOG.md)**.
 
 ---
 

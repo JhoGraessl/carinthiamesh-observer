@@ -1,5 +1,6 @@
 #include "ota_manager.h"
 
+#include <Preferences.h>
 #include <esp_app_format.h>
 #include <esp_crt_bundle.h>
 #include <esp_http_client.h>
@@ -19,8 +20,10 @@ extern "C" esp_err_t esp_crt_bundle_attach(void* conf);
 #define OTA_ENV_NAME "unknown"
 #endif
 
-// Board-Kennung im App-Image: Uploads fuer ein anderes Board werden abgelehnt (siehe scanBoardMarker).
-extern "C" const char CM_OTA_BOARD_MARKER[] __attribute__((used)) = "CMOBS-ENV:" OTA_ENV_NAME "#";
+// Board-Kennung + Firmware-Version im App-Image: Uploads fuer ein anderes Board werden abgelehnt,
+// die Version wird beim Installieren gemerkt (Anzeige nach Rollback). Siehe scanBoardMarker.
+// Hinweis: esp_app_desc_t.version enthaelt bei Arduino-Builds die ESP-IDF-Version, nicht FW_VERSION.
+extern "C" const char CM_OTA_BOARD_MARKER[] __attribute__((used)) = "CMOBS-ENV:" OTA_ENV_NAME "#VER:" FW_VERSION "#";
 
 // Arduino-Core: Rollback-Bestaetigung nicht automatisch beim Start, sondern durch OtaManager::loop().
 extern "C" bool verifyRollbackLater() {
@@ -36,6 +39,8 @@ constexpr size_t HTTP_TX_BUFFER = 2048;
 constexpr int HTTP_TIMEOUT_MS = 20000;
 constexpr int MAX_REDIRECTS = 5;
 constexpr uint16_t CHIP_ID_ESP32S3 = 9;
+constexpr const char* NVS_NAMESPACE = "cm_ota";
+constexpr const char* NVS_KEY_PENDING_VERSION = "pend_ver";
 
 const char* stateName(OtaManager::State s) {
     switch (s) {
@@ -166,10 +171,14 @@ void OtaManager::begin() {
 
     const esp_partition_t* invalid = esp_ota_get_last_invalid_partition();
     if (invalid) {
-        esp_app_desc_t desc;
         _rolledBack = true;
-        if (esp_ota_get_partition_description(invalid, &desc) == ESP_OK) {
-            _rolledBackVersion = desc.version;
+        Preferences prefs;
+        if (prefs.begin(NVS_NAMESPACE, true)) {
+            _rolledBackVersion = prefs.getString(NVS_KEY_PENDING_VERSION, "");
+            prefs.end();
+        }
+        if (_rolledBackVersion.isEmpty()) {
+            _rolledBackVersion = "unbekannt";
         }
         EventLog::instance().log("SYS", "warn", "OTA: Letztes Update wurde verworfen (Rollback auf " + _runningPartition + ")");
     }
@@ -273,6 +282,7 @@ bool OtaManager::writerBegin(size_t expectedSize, bool force, String& err) {
     _markerFound = false;
     _markerMismatch = false;
     _markerEnv = "";
+    _markerVersion = "";
     _scanTail = "";
     return true;
 }
@@ -293,25 +303,52 @@ void OtaManager::scanBoardMarker(const uint8_t* data, size_t len) {
     }
     int pos = window.indexOf(needle);
     while (pos >= 0) {
+        // Format: <needle><env>#VER:<version>#   (aeltere Builds: nur <needle><env>#)
         String env;
         size_t i = pos + needle.length();
         bool terminated = false;
+        bool truncated = false;
         for (; i < window.length() && env.length() < 40; ++i) {
             const char c = window.charAt(i);
             if (c == '#') { terminated = true; break; }
             if (!(isalnum(static_cast<unsigned char>(c)) || c == '_')) break;
             env += c;
         }
+        if (i >= window.length()) truncated = true;
+
+        String version;
         if (terminated && !env.isEmpty()) {
-            _markerFound = true;
-            _markerEnv = env;
-            _markerMismatch = (env != OTA_ENV_NAME);
-            return;
+            static const char VER_TAG[] = "VER:";
+            size_t j = i + 1;
+            size_t k = 0;
+            while (k < 4 && j + k < window.length() && window.charAt(j + k) == VER_TAG[k]) ++k;
+            if (k < 4 && j + k >= window.length()) {
+                truncated = true;  // "VER:" evtl. im naechsten Chunk
+            } else if (k == 4) {
+                bool verTerminated = false;
+                for (j += 4; j < window.length() && version.length() < 48; ++j) {
+                    const char c = window.charAt(j);
+                    if (c == '#') { verTerminated = true; break; }
+                    if (!(isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_' || c == '+')) break;
+                    version += c;
+                }
+                if (!verTerminated) {
+                    if (j >= window.length()) truncated = true;
+                    version = "";
+                }
+            }
+            if (!truncated) {
+                _markerFound = true;
+                _markerEnv = env;
+                _markerVersion = version;
+                _markerMismatch = (env != OTA_ENV_NAME);
+                return;
+            }
         }
-        if (i >= window.length()) break;  // evtl. abgeschnitten -> mit naechstem Chunk erneut pruefen
+        if (truncated) break;  // abgeschnitten -> mit naechstem Chunk erneut pruefen
         pos = window.indexOf(needle, pos + 1);
     }
-    const size_t keep = needle.length() + 48;
+    const size_t keep = needle.length() + 120;
     _scanTail = window.length() > keep ? window.substring(window.length() - keep) : window;
 }
 
@@ -369,6 +406,12 @@ bool OtaManager::writerEnd(String& err) {
         err = e == ESP_ERR_OTA_VALIDATE_FAILED ? String("Image-Validierung fehlgeschlagen (unvollstaendig/beschaedigt)")
                                                : String("esp_ota_end: ") + esp_err_to_name(e);
         return false;
+    }
+    // Version des neuen Images merken, damit sie nach einem evtl. Rollback angezeigt werden kann
+    Preferences prefs;
+    if (prefs.begin(NVS_NAMESPACE, false)) {
+        prefs.putString(NVS_KEY_PENDING_VERSION, _markerVersion);
+        prefs.end();
     }
     e = esp_ota_set_boot_partition(_targetPartition);
     if (e != ESP_OK) {

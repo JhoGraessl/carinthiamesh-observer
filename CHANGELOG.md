@@ -1,0 +1,39 @@
+# Changelog
+
+## v1.1.0 (unveröffentlicht)
+
+### OTA-Firmware-Updates über WLAN ([#2](https://github.com/carinthiamesh/observer-firmware/issues/2), [#1](https://github.com/carinthiamesh/observer-firmware/pull/1))
+- **Web-UI → Konfiguration → Firmware-Update:**
+  - *Nach Updates suchen*: neuestes **getaggtes Release** abfragen (Standard: GitHub Releases dieses Repos, Quelle konfigurierbar) und das passende Board-Image per HTTPS (ESP-IDF-Zertifikatsbundle) installieren.
+  - *Datei hochladen*: `.ota` aus einem Release oder `firmware.bin` aus dem eigenen Build (offline, mit Fortschrittsanzeige und automatischem Neuladen nach dem Neustart).
+- **Upload per WLAN aus PlatformIO:** `pio run -d firmware -e <env> -t upload --upload-port <IP>` (`firmware/scripts/ota_upload.py`, Passwort via `OBSERVER_OTA_PASSWORD`). USB-Upload unverändert.
+- **Automatischer Rollback:** Neue Firmware startet im Probebetrieb und wird nach 60 s stabilem Lauf mit WLAN bestätigt; bei Absturz/Neustart oder ohne WLAN innerhalb von 3 min bootet wieder die vorherige Version. Die Version des verworfenen Updates wird in der Web-UI angezeigt.
+- **Prüfungen vor dem Umschalten:** ESP32-Image-Magic, Chip = ESP32-S3, Board-Kennung (`CMOBS-ENV:<env>#VER:<version>#`, verhindert Firmware eines anderen Boards), Prüfsumme über `esp_ota_end`.
+- **Absicherung:** Optionales OTA-Passwort (min. 8 Zeichen, gesalzener SHA-256-Hash, Wartezeit nach Fehlversuchen). Ohne Passwort ist OTA nur im Heimnetz (STA) erlaubt, nie über den offenen Setup-AP. Passwort und Update-Quelle sind nicht über `/api/config` änderbar; Reset per USB: `CM_CFG_SET {"ota_password":""}`.
+- **Neue API:** `GET /api/ota/status`, `POST /api/ota/check`, `POST /api/ota/install`, `POST /api/ota/upload`, `POST /api/ota/settings`. `/api/config` liefert zusätzlich `ota_url` und `ota_password_set`.
+- **Web-UI in der Firmware:** `firmware/data/index.html` wird beim Build gzip-komprimiert eingebettet (`firmware/scripts/embed_web_ui.py`), damit OTA-Updates die passende UI mitbringen. LittleFS und `/config.json` (WLAN, MQTT, Ed25519-Keypair, Repeater) bleiben von OTA unberührt.
+
+### Release & Build
+- Release-Workflow und `build-release.ps1` erzeugen zusätzlich `carinthiamesh-observer-<env>-<tag>.ota` pro Board (außer LilyGO T3-S3). Bewusst **nicht `.bin`**, damit der Web-Flasher weiterhin ausschließlich die Merged-Images auswählt.
+
+### Unverändert
+- Alle Board-Targets und Partitionstabellen. **LilyGO T3-S3** bleibt bei `huge_app.csv` (ein App-Slot) → kein OTA, Updates weiter per USB / Web-Flasher.
+- Merged-Image-Layout, Web-Flasher-Kompatibilität, USB-Serial-Protokoll, bestehende API-Endpunkte.
+
+### Upgrade-Hinweis
+Geräte mit v1.0.x brauchen **einmalig** den Web-Flasher (vorher Config exportieren, danach wieder einspielen). Ab v1.1.0 laufen Updates per WLAN.
+
+### Getestet
+- Heltec V4 (erstmals auf Hardware): Boot, OLED, SX1262/LoRa-Empfang, WLAN/NTP/MQTT, OTA-Upload per `--upload-port`, Bestätigung nach Probebetrieb, Rollback, OTA-Passwort (401 ohne/falsch, 429-Backoff).
+- Alle 6 PlatformIO-Targets bauen; Merged-Images mit unverändertem Layout.
+
+## v1.0.2 (2026-12-10)
+- PWM-Status-LED: verbesserte Fade-Kurve und Peak-Hold bei schnellen Pulsen.
+
+## v1.0.1 (2026-12-10)
+- Heltec V4: USB-CDC-Serial aktiviert (`ARDUINO_USB_MODE=1`, `ARDUINO_USB_CDC_ON_BOOT=1`), damit Serial-Ausgaben und `CM_CFG_*`-Befehle im Web-Flasher funktionieren.
+- Setup-AP: robusteres Laden der Config (`no-store`, Retries); CoreScope-Repeater werden im AP-Modus nicht automatisch geladen.
+- Web-UI: Feld *Owner Public Key* entfernt (Backend rückwärtskompatibel), Willkommens- & Hilfe-Popup.
+
+## v1.0.0 (2026-12-10)
+- Stabiles Release mit automatischem GitHub-Actions-Build- & Release-Workflow für alle ESP32-S3-Targets (Heltec V3/V4/WSL3, LilyGO T3-S3, XIAO).
