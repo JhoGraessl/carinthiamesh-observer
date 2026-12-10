@@ -109,3 +109,12 @@ Neben dem lokalen Webinterface unterstützt die Firmware ein schlankes Zeilen-Pr
 | `POST` | `/api/health/trigger_all` | Alle aktivierten Repeater in die Health-Check-Queue legen |
 | `POST` | `/api/keygen` | Neues Ed25519-Keypair generieren und speichern |
 | `POST` | `/api/reboot` | Verzögerter Neustart des ESP32-S3 |
+
+---
+
+## Lizenz & Mitwirkende
+
+Dieses Projekt steht unter der **[MIT-Lizenz](LICENSE)** (`Copyright (c) 2026 Thomas`).
+
+- **Projektinitiator & Maintainer:** Thomas (`JhoGraessl`)
+- **AI-Co-Entwicklung:** Antigravity (Google DeepMind)
