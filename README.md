@@ -21,8 +21,15 @@ ESP32-S3 Firmware für einen **passiven MeshCore/CoreScope-Observer** kombiniert
   - ESP-IDF `esp_mqtt_client` mit Unterstützung für **TCP (`mqtt://`), TLS (`mqtts://`), WebSockets (`ws://`) und WSS (`wss://`)** inkl. Zertifikatsprüfung.
   - Mehrere parallele Broker mit jeweils eigenem **Broker-IATA-Code** und konfigurierbaren Topics (`meshcore/{IATA}/{PUBLIC_KEY}/...` & `carinthiamesh/health/<pubkey>`).
 - **Lokale Web-UI & Config-Management:**
-  - Direkt aus LittleFS ausgeliefert (kein externes CDN, CarinthiaMesh Dark-Theme) mit Fallback-AP `CarinthiaMesh-Setup` (`192.168.4.1`).
+  - Direkt aus der Firmware bzw. LittleFS ausgeliefert (kein externes CDN, CarinthiaMesh Dark-Theme) mit Fallback-AP `CarinthiaMesh-Setup` (`192.168.4.1`).
   - Live-Status, Repeater-Tabelle mit manuellem Health-Trigger, Event-Log-Ringbuffer sowie **Config-Backup & -Restore als JSON** (inkl. Erhalt der generierten Ed25519-Keys).
+- **Firmware-Updates per WLAN (OTA, ab v1.1.0):**
+  - **Online-Update** direkt aus dem neuesten GitHub-Release (HTTPS, nur veröffentlichte Releases) oder **Datei-Upload** der `.ota`-Datei in der Web-UI, ohne USB-Kabel.
+  - **Board-Prüfung** vor dem Flashen: ein Image für ein anderes Board oder das Merged-Image des Web-Flashers wird abgelehnt.
+  - **Probebetrieb mit automatischem Rollback:** Die neue Firmware wird erst nach einem stabilen Start bestätigt, sonst kehrt der Observer selbstständig zur vorherigen Version zurück. Die Konfiguration bleibt erhalten.
+  - **Optionales OTA-Passwort** (gesalzen gehasht, Sperre bei Falscheingaben); ohne Passwort keine Updates über den offenen Setup-AP.
+  - Upload auch direkt aus PlatformIO (`pio run -t upload --upload-port <IP>`).
+  - Eingebettete Web-UI: Ein Update bringt die passende Oberfläche gleich mit.
 - **OLED-Display (Heltec V3):**
   - 128×64 SSD1306 Statusseiten (System/WLAN/MQTT, LoRa-Statistik, Repeater-Übersicht) umschaltbar per PRG-Button und **einstellbarem OLED-Screensaver-Speed** gegen Einbrennen.
 
