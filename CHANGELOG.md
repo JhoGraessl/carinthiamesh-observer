@@ -24,7 +24,9 @@
 Geräte mit v1.0.x brauchen **einmalig** den Web-Flasher (vorher Config exportieren, danach wieder einspielen). Ab v1.1.0 laufen Updates per WLAN.
 
 ### Getestet
-- Heltec V4 (erstmals auf Hardware): Boot, OLED, SX1262/LoRa-Empfang, WLAN/NTP/MQTT, OTA-Upload per `--upload-port`, Bestätigung nach Probebetrieb, Rollback, OTA-Passwort (401 ohne/falsch, 429-Backoff).
+- **OTA nur auf dem Heltec V4 auf Hardware getestet** (erstmals auf Hardware überhaupt): Boot, OLED, SX1262/LoRa-Empfang, WLAN/NTP/MQTT, OTA-Upload über die Web-UI (echter Browser) und per `--upload-port`, Bestätigung nach Probebetrieb, Rollback inkl. Versionsanzeige, OTA-Passwort (401 ohne/falsch, 429-Backoff).
+- **Heltec V3, Wireless Stick Lite V3, XIAO ESP32-S3:** OTA vorbereitet, aber **ungetestet** (Feedback erwünscht).
+- Offen (vorbestehend, nicht OTA): V4-Akkuanzeige bleibt beim Laden bei ~3550 mV / 7 %.
 - Alle 6 PlatformIO-Targets bauen; Merged-Images mit unverändertem Layout.
 
 ## v1.0.2 (2026-12-10)

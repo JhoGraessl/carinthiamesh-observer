@@ -32,14 +32,14 @@ ESP32-S3 Firmware für einen **passiven MeshCore/CoreScope-Observer** kombiniert
 
 Funkparameter (EU868 MeshCore): `869.618 MHz`, BW `62.5 kHz`, SF `8`, CR `8`, Sync Word `0x12`, Preamble `16`, TX Power `22 dBm`.
 
-| Board | PlatformIO Target | Chip / Funk | Ausstattung | Status |
-| :--- | :--- | :--- | :--- | :--- |
-| **Heltec WiFi LoRa 32 V3** | `heltec_v3` | ESP32-S3 + SX1262 | 0,96" OLED (SSD1306), PRG-Button, Status-LED, Akku-ADC | ✅ **Getestet** |
-| **Heltec WiFi LoRa 32 V4** | `heltec_v4` | ESP32-S3 + SX1262 + PA/FEM | 0,96" OLED (SSD1306), externer PA/FEM, PRG-Button, Status-LED, Akku-ADC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* |
-| **Heltec Wireless Stick Lite V3** | `heltec_wsl3` | ESP32-S3 + SX1262 | Headless (kompakt), PRG-Button, Status-LED, Akku-ADC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* |
-| **LilyGO T3-S3 (SX1262)** | `lilygo_t3s3` | ESP32-S3 + SX1262 | 0,96" OLED (SSD1306), BOOT-Button, Status-LED, Akku-ADC, USB-CDC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* |
-| **Seeed XIAO ESP32-S3** + Wio-SX1262 | `xiao_esp32s3` | ESP32-S3 + SX1262 | Headless, Status-LED, natives USB-CDC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* |
-| **Seeed XIAO ESP32-S3 (Mock)** | `xiao_esp32s3_mock` | ESP32-S3 (ohne Funk) | Entwickler-Target (`MOCK_LORA=1`, 60 s Check-Intervall) | ⚠️ **Vorbereitet / Entwickler-Mock** |
+| Board | PlatformIO Target | Chip / Funk | Ausstattung | Status | OTA-Update (ab v1.1.0) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Heltec WiFi LoRa 32 V3** | `heltec_v3` | ESP32-S3 + SX1262 | 0,96" OLED (SSD1306), PRG-Button, Status-LED, Akku-ADC | ✅ **Getestet** | ⚠️ Vorbereitet / ungetestet |
+| **Heltec WiFi LoRa 32 V4** | `heltec_v4` | ESP32-S3 + SX1262 + PA/FEM | 0,96" OLED (SSD1306), externer PA/FEM, PRG-Button, Status-LED, Akku-ADC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* | ✅ Getestet |
+| **Heltec Wireless Stick Lite V3** | `heltec_wsl3` | ESP32-S3 + SX1262 | Headless (kompakt), PRG-Button, Status-LED, Akku-ADC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* | ⚠️ Vorbereitet / ungetestet |
+| **LilyGO T3-S3 (SX1262)** | `lilygo_t3s3` | ESP32-S3 + SX1262 | 0,96" OLED (SSD1306), BOOT-Button, Status-LED, Akku-ADC, USB-CDC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* | ❌ Nicht verfügbar (nur ein App-Slot) |
+| **Seeed XIAO ESP32-S3** + Wio-SX1262 | `xiao_esp32s3` | ESP32-S3 + SX1262 | Headless, Status-LED, natives USB-CDC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* | ⚠️ Vorbereitet / ungetestet |
+| **Seeed XIAO ESP32-S3 (Mock)** | `xiao_esp32s3_mock` | ESP32-S3 (ohne Funk) | Entwickler-Target (`MOCK_LORA=1`, 60 s Check-Intervall) | ⚠️ **Vorbereitet / Entwickler-Mock** | – (kein Release-Image) |
 
 ---
 
@@ -91,6 +91,7 @@ Nach der ersten Installation per USB lassen sich Updates ohne Kabel einspielen. 
 - **Absicherung:** Optionales OTA-Passwort (min. 8 Zeichen, gesalzen gehasht gespeichert). Ohne Passwort ist OTA nur im Heimnetz (STA) moeglich, nie ueber den offenen Setup-AP. Passwort und Update-Quelle sind nur ueber den OTA-Bereich (mit aktuellem Passwort) oder per USB aenderbar, nicht ueber `/api/config`. Vergessenes Passwort per USB zuruecksetzen: `CM_CFG_SET {"ota_password":""}`.
 - **Rollback:** Eine neue Firmware startet im Probebetrieb und wird erst nach 60 s stabilem Lauf mit WLAN-Verbindung bestaetigt. Stuerzt sie ab oder kommt innerhalb von 3 Minuten nicht ins WLAN, bootet automatisch wieder die vorherige Version.
   > **Hinweis:** Jeder Neustart in diesem Probebetrieb fuehrt zum Rollback. Boards mit nativem USB (Heltec V4, XIAO, LilyGO) werden beim Oeffnen des seriellen Ports zurueckgesetzt – den Monitor in der ersten Minute nach einem Update nur mit `--rts 0 --dtr 0` oeffnen.
+- **Teststand:** OTA ist bisher nur auf dem **Heltec V4** auf Hardware getestet (Upload ueber Web-UI und `--upload-port`, Bestaetigung, Rollback, OTA-Passwort). Heltec V3, Wireless Stick Lite V3 und XIAO ESP32-S3 sind vorbereitet (gleiche 8-MB-Partitionierung), aber fuer OTA **ungetestet** – Rueckmeldungen erwuenscht. Im Zweifel bleibt der Web-Flasher der sichere Weg.
 - **LilyGO T3-S3:** Nutzt `huge_app.csv` mit nur einem App-Slot. OTA ist dort nicht verfuegbar, Updates weiterhin per USB / Web-Flasher.
 - `uploadfs` (LittleFS) ist nur per USB moeglich, da es `/config.json` ueberschreiben wuerde.
 
