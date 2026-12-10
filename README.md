@@ -2,10 +2,11 @@
 
 ESP32-S3 Firmware für einen **passiven MeshCore/CoreScope-Observer** kombiniert mit einem **aktiven Repeater-Health-Monitor**, **Multi-Broker MQTT-Bridge** und **lokaler Web-UI**.
 
-> **CarinthiaMesh Ökosystem:**  
-> Dieses Repository enthält die **ESP32-Firmware** (inkl. LittleFS Web-UI). Das zugehörige Server- & Frontend-Gegenstück ist **[carinthiamesh-health-addon](https://github.com/JhoGraessl/carinthiamesh-health-addon)**:
-> - **Observer (`carinthiamesh-observer`):** Empfängt LoRa-Pakete auf EU868, fragt konfigurierte MeshCore-Repeater periodisch ab und sendet Pakete + Health-Telemetrie per MQTT.
-> - **Addon & Web-Flasher ([carinthiamesh-health-addon](https://github.com/JhoGraessl/carinthiamesh-health-addon)):** Sammelt die MQTT-Health-Daten in SQLite (35 Tage Retention), integriert das Health-Dashboard (24h / 7d / 30d Charts) in **map.carinthiamesh.com** und hostet den Browser-Web-Flasher unter **[map.carinthiamesh.com/flasher](https://map.carinthiamesh.com/flasher)**.
+> **CarinthiaMesh Ökosystem (`github.com/carinthiamesh`):**  
+> Dieses Repository (`observer-firmware`) enthält die eigenständige **ESP32-S3 Firmware** (inkl. LittleFS Web-UI, ohne Raspberry Pi / Docker):
+> - **Observer-Firmware ([carinthiamesh/observer-firmware](https://github.com/carinthiamesh/observer-firmware)):** Empfängt LoRa-Pakete auf EU868, fragt konfigurierte MeshCore-Repeater periodisch ab und sendet Pakete + Health-Telemetrie per MQTT.
+> - **Docker-Bridge ([carinthiamesh/observer-docker-bridge](https://github.com/carinthiamesh/observer-docker-bridge)):** Alternative für bestehende Companion-Nodes über TCP + Docker-Container.
+> - **Health-Addon & Web-Flasher ([carinthiamesh/health-addon](https://github.com/carinthiamesh/health-addon)):** Sammelt die MQTT-Health-Daten in SQLite (35 Tage Retention), integriert das Health-Dashboard (24h / 7d / 30d Charts) in **map.carinthiamesh.com** und hostet den Browser-Web-Flasher unter **[map.carinthiamesh.com/flasher](https://map.carinthiamesh.com/flasher)**.
 
 ---
 
