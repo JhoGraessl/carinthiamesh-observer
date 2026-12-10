@@ -14,7 +14,7 @@
 - **Web-UI in der Firmware:** `firmware/data/index.html` wird beim Build gzip-komprimiert eingebettet (`firmware/scripts/embed_web_ui.py`), damit OTA-Updates die passende UI mitbringen. LittleFS und `/config.json` (WLAN, MQTT, Ed25519-Keypair, Repeater) bleiben von OTA unberührt.
 
 ### Dokumentation
-- Bebilderte Anwender-Anleitung (PC & Handy, 30 Screenshots) unter [`docs/ota/anleitung.md`](docs/ota/anleitung.md), im README verlinkt.
+- Bebilderte Anwender-Anleitung (PC & Handy, 34 Screenshots inkl. Online-Update aus dem Release) unter [`docs/ota/anleitung.md`](docs/ota/anleitung.md), im README verlinkt; auch im Wiki unter wiki.carinthiamesh.com/carinthiamesh-observer/ota.
 
 ### Release & Build
 - Release-Workflow und `build-release.ps1` erzeugen zusätzlich `carinthiamesh-observer-<env>-<tag>.ota` pro Board (außer LilyGO T3-S3). Bewusst **nicht `.bin`**, damit der Web-Flasher weiterhin ausschließlich die Merged-Images auswählt.
@@ -27,7 +27,7 @@
 Geräte mit v1.0.x brauchen **einmalig** den Web-Flasher (vorher Config exportieren, danach wieder einspielen). Ab v1.1.0 laufen Updates per WLAN.
 
 ### Getestet
-- **OTA nur auf dem Heltec V4 auf Hardware getestet** (erstmals auf Hardware überhaupt): Boot, OLED, SX1262/LoRa-Empfang, WLAN/NTP/MQTT, OTA-Upload über die Web-UI (echter Browser) und per `--upload-port`, Bestätigung nach Probebetrieb, Rollback inkl. Versionsanzeige, OTA-Passwort (401 ohne/falsch, 429-Backoff).
+- **OTA nur auf dem Heltec V4 auf Hardware getestet** (erstmals auf Hardware überhaupt): Boot, OLED, SX1262/LoRa-Empfang, WLAN/NTP/MQTT, Online-Update direkt aus dem veröffentlichten GitHub-Release v1.1.0 (3× erfolgreich inkl. Bestätigung), OTA-Upload über die Web-UI (echter Browser) und per `--upload-port`, Bestätigung nach Probebetrieb, Rollback inkl. Versionsanzeige, OTA-Passwort (401 ohne/falsch, 429-Backoff).
 - **Heltec V3, Wireless Stick Lite V3, XIAO ESP32-S3:** OTA vorbereitet, aber **ungetestet** (Feedback erwünscht).
 - Offen (vorbestehend, nicht OTA): V4-Akkuanzeige bleibt beim Laden bei ~3550 mV / 7 %.
 - Alle 6 PlatformIO-Targets bauen; Merged-Images mit unverändertem Layout.

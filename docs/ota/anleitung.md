@@ -68,15 +68,25 @@ Danach steht beim Feld **„OTA-Passwort“** der Hinweis **„(gesetzt)“**. A
 
 Unter **„Online-Update“** sucht **„Nach Updates suchen“** auf GitHub nach dem neuesten Release. Der Observer braucht dafür Internet.
 
-> **Stand vor dem ersten OTA-Release:** Bisher gibt es noch kein Release mit OTA-Dateien (`.ota`). Deshalb meldet die Suche im Moment
-> *„Neuestes Release: v1.0.2 (installierte Version ist aktuell oder neuer) · kein OTA-Image fuer dieses Board“*.
+Gefunden werden Versionsnummer, die OTA-Datei für dein Board samt Größe, ein Link zur Release-Seite und die Release-Notes. Ist das Release neuer als die installierte Version, heißt der Button **„Jetzt installieren“**; ist es gleich alt oder älter, steht dort **„Erneut installieren“** (wie im Bild).
 
-![Update-Suche (PC)](img/05-online-update-suche-desktop.png)
+![Update gefunden (PC)](img/05b-online-update-gefunden-desktop.png)
 
-<img src="img/05-online-update-suche-mobil.png" alt="Update-Suche (Handy)" width="300">
+<img src="img/05b-online-update-gefunden-mobil.png" alt="Update gefunden (Handy)" width="300">
 
-Sobald ein neueres Release mit OTA-Datei für dein Board verfügbar ist, erscheinen hier Versionsnummer und Release-Notes sowie der Button **„Jetzt installieren“**. Ein Klick darauf öffnet einen **Bestätigungsdialog**. Danach lädt der Observer die Firmware selbst herunter, installiert sie und startet neu. Der weitere Ablauf ist derselbe wie in den Schritten 4 und 5.
-*(Ein Screenshot dazu folgt nach dem ersten OTA-Release.)*
+Ein Klick auf den Button öffnet einen **Bestätigungsdialog**. Danach lädt der Observer die Firmware selbst von GitHub herunter. Der Fortschrittsbalken zeigt *„Firmware wird heruntergeladen… 440 KB / 1.26 MB“*, insgesamt dauert das rund 25 Sekunden.
+
+![Download läuft (PC)](img/05c-online-update-download-desktop.png)
+
+<img src="img/05c-online-update-download-mobil.png" alt="Download läuft (Handy)" width="300">
+
+Anschließend meldet die Seite *„Update installiert. Observer startet neu…“*, der Observer startet neu und die Seite lädt sich danach selbst neu. Der weitere Ablauf ist derselbe wie in Schritt 5.
+
+> Gibt es für dein Board kein OTA-Image (z. B. LilyGO T3-S3 oder ein Release vor v1.1.0), meldet die Suche *„kein OTA-Image fuer dieses Board“*:
+
+![Update-Suche ohne OTA-Image (PC)](img/05-online-update-suche-desktop.png)
+
+<img src="img/05-online-update-suche-mobil.png" alt="Update-Suche ohne OTA-Image (Handy)" width="300">
 
 ---
 
