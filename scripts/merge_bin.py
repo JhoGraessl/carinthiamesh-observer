@@ -9,17 +9,17 @@ import sys
 from pathlib import Path
 
 
-def find_esptool_py() -> Path:
+def find_esptool_cmd() -> list[str]:
     candidates = [
         Path.home() / ".platformio/packages/tool-esptoolpy/esptool.py",
     ]
     for p in candidates:
         if p.exists():
-            return p
+            return [sys.executable, str(p)]
     found = glob.glob(str(Path.home() / ".platformio/packages/tool-esptoolpy*/esptool.py"))
     if found:
-        return Path(found[0])
-    raise FileNotFoundError("PlatformIO esptool.py not found in ~/.platformio/packages")
+        return [sys.executable, found[0]]
+    return [sys.executable, "-m", "esptool"]
 
 
 def main() -> None:
@@ -34,7 +34,7 @@ def main() -> None:
 
     dist_dir.mkdir(parents=True, exist_ok=True)
     build_dir = Path("firmware/.pio/build") / pio_env
-    esptool_py = find_esptool_py()
+    esptool_cmd = find_esptool_cmd()
 
     # Query PlatformIO idedata for exact flash image paths and offsets
     raw = subprocess.check_output(
@@ -124,8 +124,7 @@ def main() -> None:
 
     out_bin = dist_dir / f"carinthiamesh-observer-{pio_env}-{version}.bin"
     cmd = [
-        sys.executable,
-        str(esptool_py),
+        *esptool_cmd,
         "--chip", "esp32s3",
         "merge_bin",
         "--flash_mode", flash_mode,

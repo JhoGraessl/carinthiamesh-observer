@@ -52,8 +52,8 @@ jobs:
             pio-${{ runner.os }}-${{ matrix.env }}-
             pio-${{ runner.os }}-
 
-      - name: Install PlatformIO
-        run: pip install --upgrade platformio
+      - name: Install PlatformIO & esptool
+        run: pip install --upgrade platformio esptool
 
       - name: Determine version
         id: ver
