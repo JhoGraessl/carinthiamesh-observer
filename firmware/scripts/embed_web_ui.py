@@ -10,8 +10,12 @@ Import("env")  # noqa: F821  (von PlatformIO/SCons bereitgestellt)
 
 project_dir = Path(env["PROJECT_DIR"])  # noqa: F821
 src = project_dir / "data" / "index.html"
-out_dir = project_dir / "src" / "generated"
+# Bewusst im Build-Verzeichnis und NICHT unter src/: PlatformIO bildet eine Pruefsumme ueber die
+# Dateiliste in src/ und include/. Eine dort erst beim Build entstehende Datei laesst den naechsten
+# Aufruf (z. B. -t buildfs / -t idedata) das Projekt als geaendert ansehen und den Build-Ordner leeren.
+out_dir = Path(env.subst("$BUILD_DIR")) / "generated"  # noqa: F821
 out = out_dir / "web_ui_gz.h"
+env.Append(CPPPATH=[str(out_dir)])  # noqa: F821
 
 raw = src.read_bytes()
 # mtime=0 -> reproduzierbare Ausgabe (identischer Header bei unveraendertem HTML)
@@ -33,4 +37,4 @@ content = "\n".join(lines) + "\n"
 out_dir.mkdir(parents=True, exist_ok=True)
 if not out.exists() or out.read_text() != content:
     out.write_text(content)
-    print(f"[WEB-UI] {src.name}: {len(raw)} B -> {len(gz)} B gzip eingebettet ({out.relative_to(project_dir)})")
+    print(f"[WEB-UI] {src.name}: {len(raw)} B -> {len(gz)} B gzip eingebettet ({out})")

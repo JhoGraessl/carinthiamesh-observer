@@ -6,7 +6,7 @@
 #include <WiFi.h>
 #include <time.h>
 
-#include "generated/web_ui_gz.h"
+#include "web_ui_gz.h"  // generiert von scripts/embed_web_ui.py ins Build-Verzeichnis
 
 namespace {
 constexpr size_t MAX_CONFIG_BODY_BYTES = 16384;
