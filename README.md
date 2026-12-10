@@ -78,6 +78,8 @@ pio run -d firmware -e heltec_v3 -e heltec_wsl3 -e heltec_v4 -e lilygo_t3s3 -e x
 
 ### Updates per WLAN (OTA)
 
+📖 **Bebilderte Schritt-für-Schritt-Anleitung (PC & Handy): [docs/ota/anleitung.md](docs/ota/anleitung.md)**
+
 Nach der ersten Installation per USB lassen sich Updates ohne Kabel einspielen. Die Konfiguration (`/config.json`: WLAN, MQTT, Ed25519-Keypair, Repeater) bleibt dabei unveraendert; die Web-UI ist in der Firmware enthalten und wird mitaktualisiert.
 
 - **Online-Update (Web-UI → Konfiguration → Firmware-Update):** *Nach Updates suchen* fragt das neueste Release ab (Standard: GitHub Releases dieses Repos) und installiert das passende Board-Image `carinthiamesh-observer-<env>-<version>.ota` per HTTPS (Endung `.ota`, damit der Web-Flasher es nicht mit dem Merged-Image verwechselt). Es werden nur veroeffentlichte Releases (Tags `v*`) angeboten, keine Commits auf `main`.

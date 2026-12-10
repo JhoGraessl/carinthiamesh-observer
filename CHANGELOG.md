@@ -13,6 +13,9 @@
 - **Neue API:** `GET /api/ota/status`, `POST /api/ota/check`, `POST /api/ota/install`, `POST /api/ota/upload`, `POST /api/ota/settings`. `/api/config` liefert zusätzlich `ota_url` und `ota_password_set`.
 - **Web-UI in der Firmware:** `firmware/data/index.html` wird beim Build gzip-komprimiert eingebettet (`firmware/scripts/embed_web_ui.py`), damit OTA-Updates die passende UI mitbringen. LittleFS und `/config.json` (WLAN, MQTT, Ed25519-Keypair, Repeater) bleiben von OTA unberührt.
 
+### Dokumentation
+- Bebilderte Anwender-Anleitung (PC & Handy, 30 Screenshots) unter [`docs/ota/anleitung.md`](docs/ota/anleitung.md), im README verlinkt.
+
 ### Release & Build
 - Release-Workflow und `build-release.ps1` erzeugen zusätzlich `carinthiamesh-observer-<env>-<tag>.ota` pro Board (außer LilyGO T3-S3). Bewusst **nicht `.bin`**, damit der Web-Flasher weiterhin ausschließlich die Merged-Images auswählt.
 

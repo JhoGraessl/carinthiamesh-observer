@@ -2544,7 +2544,7 @@
         else title += ' (installierte Version ist aktuell oder neuer)';
         if (rel.installable) title += ' &middot; ' + escapeHtml(rel.asset_name) + ' (' + otaFormatBytes(rel.asset_size) + ')';
         else title += ' &middot; <span style="color:var(--yellow);">kein OTA-Image fuer dieses Board</span>';
-        if (rel.html_url && /^https:\/\//.test(rel.html_url)) title += ' &middot; <a href="' + escapeHtml(rel.html_url) + '" target="_blank" rel="noopener">Release-Seite</a>';
+        if (rel.html_url && /^https:\/\//.test(rel.html_url)) title += ' &middot; <a href="' + escapeHtml(rel.html_url) + '" target="_blank" rel="noopener" style="color:var(--accent);">Release-Seite</a>';
         document.getElementById('ota-release-title').innerHTML = title;
         document.getElementById('ota-release-notes').textContent = rel.notes || '(keine Release-Notes)';
         installBtn.style.display = rel.installable ? '' : 'none';

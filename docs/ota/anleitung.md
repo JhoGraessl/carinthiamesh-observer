@@ -7,7 +7,7 @@ Ab Firmware **v1.1.0** kann der CarinthiaMesh Observer neue Firmware **über das
 > - **Getestete Boards:** OTA ist bisher nur auf dem **Heltec WiFi LoRa 32 V4** auf echter Hardware getestet.
 >   **Heltec V3**, **Wireless Stick Lite V3** und **XIAO ESP32-S3** sind vorbereitet, für OTA aber noch **ungetestet**.
 >   **LilyGO T3-S3** unterstützt **kein OTA**. Updates gehen dort nur per USB bzw. Web-Flasher.
-> - **Umstieg von v1.0.x:** Der Wechsel von v1.0.x auf v1.1.0 geht **einmalig über den Web-Flasher**, weil sich die Speicheraufteilung ändert.
+> - **Umstieg von v1.0.x:** Der Wechsel von v1.0.x auf v1.1.0 geht **einmalig über den Web-Flasher**, weil v1.0.x noch keine OTA-Funktion hat.
 >   **Exportiere vorher deine Konfiguration** (Konfiguration → *Backup & Wiederherstellung* → *Config exportieren*) und importiere sie danach wieder.
 >   Alle späteren Updates gehen dann per OTA.
 
@@ -44,7 +44,7 @@ Solange kein OTA-Passwort gesetzt ist, erscheint der gelbe Hinweis **„Kein OTA
 
 ## 2. OTA-Passwort setzen (empfohlen)
 
-Ohne Passwort kann **jedes Gerät in deinem Heimnetz** eine Firmware einspielen. Über den offenen Einrichtungs-WLAN (`CarinthiaMesh-Setup`) ist OTA ohne Passwort grundsätzlich gesperrt.
+Ohne Passwort kann **jedes Gerät in deinem Heimnetz** eine Firmware einspielen. Über das offene Einrichtungs-WLAN (`CarinthiaMesh-Setup`) ist OTA ohne Passwort grundsätzlich gesperrt.
 
 1. Klappe unten **„OTA-Einstellungen (Passwort & Update-Quelle)“** auf.
 2. Trage bei **„Neues OTA-Passwort“** ein Passwort mit **mindestens 8 Zeichen** ein.
