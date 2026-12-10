@@ -1525,12 +1525,13 @@ void LoraHandler::ledPulse(uint16_t durationMs) {
         return;
     }
 
-    // "fade": weiches PWM-Aufblitzen (RX ~60%, TX 100%) + sanftes Ausfaden
-    const uint8_t peak = isTx ? maxBright : static_cast<uint8_t>((static_cast<uint16_t>(maxBright) * 60U) / 100U);
+    // "fade": knackiges PWM-Aufblitzen (RX 85%, TX 100%) mit kurzer Hold-Phase + weichem Gamma-Ausfaden
+    const uint8_t peak = isTx ? maxBright : static_cast<uint8_t>((static_cast<uint16_t>(maxBright) * 85U) / 100U);
     _ledPulseStartMs = now;
-    _ledFadeDurationMs = isTx ? 340UL : 240UL;
+    _ledHoldDurationMs = isTx ? 50UL : 35UL;
+    _ledFadeDurationMs = isTx ? 340UL : 260UL;
     if (!_ledActive || peak >= _ledPulsePeak) {
-        _ledPulsePeak = max<uint8_t>(16, peak);
+        _ledPulsePeak = max<uint8_t>(20, peak);
     }
     _ledActive = true;
     ledSetPwm(_ledPulsePeak);
@@ -1559,11 +1560,17 @@ void LoraHandler::ledLoop(unsigned long now) {
     uint8_t pulseLevel = 0;
     if (_ledActive) {
         const unsigned long elapsed = now - _ledPulseStartMs;
-        if (elapsed >= _ledFadeDurationMs) {
-            _ledActive = false;
+        if (elapsed < _ledHoldDurationMs) {
+            pulseLevel = _ledPulsePeak;
         } else {
-            const float inv = 1.0f - (static_cast<float>(elapsed) / static_cast<float>(_ledFadeDurationMs));
-            pulseLevel = static_cast<uint8_t>(lroundf(inv * inv * static_cast<float>(_ledPulsePeak)));
+            const unsigned long fadeElapsed = elapsed - _ledHoldDurationMs;
+            if (fadeElapsed >= _ledFadeDurationMs) {
+                _ledActive = false;
+            } else {
+                // Linearer Abfall auf level; ledSetPwm() wendet bereits quadratische Gamma-Korrektur an
+                const float inv = 1.0f - (static_cast<float>(fadeElapsed) / static_cast<float>(_ledFadeDurationMs));
+                pulseLevel = static_cast<uint8_t>(lroundf(inv * static_cast<float>(_ledPulsePeak)));
+            }
         }
     }
 

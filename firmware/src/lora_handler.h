@@ -309,7 +309,8 @@ private:
     bool _ledActive = false;
     unsigned long _ledOffAtMs = 0;
     unsigned long _ledPulseStartMs = 0;
-    unsigned long _ledFadeDurationMs = 240;
+    unsigned long _ledHoldDurationMs = 35;
+    unsigned long _ledFadeDurationMs = 260;
     uint8_t _ledPulsePeak = 0;
     uint8_t _ledLastDuty = 255;
 
