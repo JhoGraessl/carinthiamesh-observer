@@ -35,7 +35,7 @@ Funkparameter (EU868 MeshCore): `869.618 MHz`, BW `62.5 kHz`, SF `8`, CR `8`, Sy
 | Board | PlatformIO Target | Chip / Funk | Ausstattung | Status | OTA-Update (ab v1.1.0) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Heltec WiFi LoRa 32 V3** | `heltec_v3` | ESP32-S3 + SX1262 | 0,96" OLED (SSD1306), PRG-Button, Status-LED, Akku-ADC | ✅ **Getestet** | ⚠️ Vorbereitet / ungetestet |
-| **Heltec WiFi LoRa 32 V4** | `heltec_v4` | ESP32-S3 + SX1262 + PA/FEM | 0,96" OLED (SSD1306), externer PA/FEM, PRG-Button, Status-LED, Akku-ADC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* | ✅ Getestet |
+| **Heltec WiFi LoRa 32 V4** | `heltec_v4` | ESP32-S3 + SX1262 + PA/FEM | 0,96" OLED (SSD1306), externer PA/FEM, PRG-Button, Status-LED, Akku-ADC | ✅ **Getestet** | ✅ Getestet |
 | **Heltec Wireless Stick Lite V3** | `heltec_wsl3` | ESP32-S3 + SX1262 | Headless (kompakt), PRG-Button, Status-LED, Akku-ADC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* | ⚠️ Vorbereitet / ungetestet |
 | **LilyGO T3-S3 (SX1262)** | `lilygo_t3s3` | ESP32-S3 + SX1262 | 0,96" OLED (SSD1306), BOOT-Button, Status-LED, Akku-ADC, USB-CDC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* | ❌ Nicht verfügbar (nur ein App-Slot) |
 | **Seeed XIAO ESP32-S3** + Wio-SX1262 | `xiao_esp32s3` | ESP32-S3 + SX1262 | Headless, Status-LED, natives USB-CDC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* | ⚠️ Vorbereitet / ungetestet |

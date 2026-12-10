@@ -15,6 +15,7 @@
 
 ### Dokumentation
 - Bebilderte Anwender-Anleitung (PC & Handy, 34 Screenshots inkl. Online-Update aus dem Release) unter [`docs/ota/anleitung.md`](docs/ota/anleitung.md), im README verlinkt; auch im Wiki unter wiki.carinthiamesh.com/carinthiamesh-observer/ota.
+- README: Heltec V4 in der Hardware-Tabelle als **getestet** markiert (Boot, OLED, LoRa, WLAN/MQTT und OTA auf Hardware geprüft).
 
 ### Release & Build
 - Release-Workflow und `build-release.ps1` erzeugen zusätzlich `carinthiamesh-observer-<env>-<tag>.ota` pro Board (außer LilyGO T3-S3). Bewusst **nicht `.bin`**, damit der Web-Flasher weiterhin ausschließlich die Merged-Images auswählt.
