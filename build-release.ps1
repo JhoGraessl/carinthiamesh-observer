@@ -52,7 +52,7 @@ if (-not (Test-Path $DistDir)) {
 Remove-Item -Path (Join-Path $DistDir "*.bin") -ErrorAction SilentlyContinue
 Write-Host "[INFO] Ordner dist/ bereinigt." -ForegroundColor Cyan
 
-$Envs = @("heltec_v3", "xiao_esp32s3")
+$Envs = @("heltec_v3", "heltec_v4", "heltec_wsl3", "lilygo_t3s3", "xiao_esp32s3")
 
 # Lokale config.json waehrend Release-buildfs temporaer sichern, damit keine Secrets ins Image landen
 $LocalConfig = Join-Path $RepoRoot "firmware\data\config.json"
@@ -161,7 +161,8 @@ if littlefs_off is None:
 
 flash_mode = "dio"
 flash_freq = "80m"
-flash_size = "8MB"
+flash_size = "4MB" if pio_env == "lilygo_t3s3" else "8MB"
+flash_mb = 4 if flash_size == "4MB" else 8
 
 parts = [
     (0x0, bootloader),
@@ -172,15 +173,15 @@ parts = [
 ]
 parts.sort(key=lambda item: item[0])
 
-# Segment-Ueberschneidungen und 8MB-Flash-Grenze pruefen
-flash_limit = 8 * 1024 * 1024
+# Segment-Ueberschneidungen und Flash-Grenze pruefen
+flash_limit = flash_mb * 1024 * 1024
 print(f"[FLASH] chip=esp32s3  flash_mode={flash_mode}  flash_freq={flash_freq}  flash_size={flash_size}")
 for idx, (off, path) in enumerate(parts):
     sz = path.stat().st_size
     end = off + sz
     print(f"        0x{off:06x}..0x{end:06x} ({sz:>8d} B) : {path.name} -> {path}")
     if end > flash_limit:
-        raise RuntimeError(f"Segment {path.name} ueberschreitet 8MB Flash-Grenze (end=0x{end:x})")
+        raise RuntimeError(f"Segment {path.name} ueberschreitet {flash_size} Flash-Grenze (end=0x{end:x})")
     if idx + 1 < len(parts):
         next_off, next_path = parts[idx + 1]
         if end > next_off:
