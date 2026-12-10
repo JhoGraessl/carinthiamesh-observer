@@ -887,6 +887,82 @@
           </div>
         </section>
 
+        <section class="panel" id="panel-ota">
+          <h2>Firmware-Update (OTA)</h2>
+          <div class="hint" style="margin-top:0; margin-bottom:12px;">
+            Firmware per WLAN aktualisieren, ohne USB-Kabel. Die Konfiguration (WLAN, MQTT, Keypair, Repeater) bleibt erhalten.
+            Startet die neue Firmware nicht sauber (kein WLAN innerhalb von 3 Minuten oder Absturz), wird automatisch die vorherige Version gebootet.
+          </div>
+          <div class="card-sub" id="ota-info">Lade Status...</div>
+          <div class="card-sub" id="ota-warn" style="display:none; color: var(--yellow);"></div>
+
+          <div id="ota-controls" style="display:none;">
+            <div class="form-grid" style="margin-top:12px;">
+              <div>
+                <label for="ota-password">OTA-Passwort <span id="ota-pw-state" class="hint"></span></label>
+                <input type="password" id="ota-password" autocomplete="current-password" placeholder="nur falls gesetzt" onkeydown="if(event.key==='Enter') event.preventDefault()">
+              </div>
+            </div>
+
+            <h3 style="margin:16px 0 6px; font-size:13px;">Online-Update</h3>
+            <div class="actions" style="margin-top:0;">
+              <button type="button" class="btn btn-secondary" id="ota-check-btn" onclick="otaCheck()">Nach Updates suchen</button>
+              <button type="button" class="btn" id="ota-install-btn" style="display:none;" onclick="otaInstall()">Jetzt installieren</button>
+            </div>
+            <div id="ota-release" style="display:none; margin-top:8px;">
+              <div class="card-sub" id="ota-release-title"></div>
+              <pre id="ota-release-notes" class="mono" style="white-space:pre-wrap; max-height:200px; overflow:auto; background:var(--surface-2); border:1px solid var(--border); border-radius:6px; padding:8px; font-size:12px;"></pre>
+            </div>
+
+            <h3 style="margin:16px 0 6px; font-size:13px;">Datei hochladen (offline)</h3>
+            <div class="hint" style="margin-top:0; margin-bottom:8px;">
+              Datei <span class="mono">carinthiamesh-observer-&lt;board&gt;-&lt;version&gt;.ota</span> aus dem Release
+              oder <span class="mono">firmware.bin</span> aus dem eigenen Build. <strong>Nicht</strong> das 8-MB-Merged-Image fuer den Web-Flasher.
+            </div>
+            <div class="actions" style="margin-top:0;">
+              <input type="file" id="ota-file" accept=".ota,.bin,application/octet-stream">
+              <button type="button" class="btn btn-secondary" id="ota-upload-btn" onclick="otaUpload()">Firmware hochladen</button>
+            </div>
+            <label class="checkbox-row" style="margin-top:6px;">
+              <input type="checkbox" id="ota-force">
+              <span>Board-Pruefung ueberspringen (nur fuer aeltere Builds ohne Board-Kennung)</span>
+            </label>
+
+            <div id="ota-progress-wrap" style="display:none; margin-top:10px;">
+              <div style="background:var(--surface-3); border-radius:4px; height:10px; overflow:hidden;">
+                <div id="ota-progress-bar" style="background:var(--accent); height:100%; width:0%; transition:width .3s;"></div>
+              </div>
+              <div class="card-sub" id="ota-progress-text"></div>
+            </div>
+
+            <details style="margin-top:16px;">
+              <summary style="cursor:pointer;">OTA-Einstellungen (Passwort &amp; Update-Quelle)</summary>
+              <div class="hint">
+                Ohne OTA-Passwort sind Updates nur im Heimnetz moeglich (nie ueber den offenen Setup-AP).
+                Zum Aendern muss oben das aktuelle Passwort eingetragen sein. Vergessenes Passwort per USB zuruecksetzen:
+                <span class="mono">CM_CFG_SET {"ota_password":""}</span>
+              </div>
+              <div class="form-grid">
+                <div>
+                  <label for="ota-new-password">Neues OTA-Passwort (min. 8 Zeichen, leer = unveraendert)</label>
+                  <input type="password" id="ota-new-password" autocomplete="new-password" onkeydown="if(event.key==='Enter') event.preventDefault()">
+                  <label class="checkbox-row" style="margin-top:6px;">
+                    <input type="checkbox" id="ota-remove-password">
+                    <span>Passwort entfernen</span>
+                  </label>
+                </div>
+                <div>
+                  <label for="ota-url">Update-Quelle (Release-JSON, HTTPS)</label>
+                  <input type="text" id="ota-url" class="mono" onkeydown="if(event.key==='Enter') event.preventDefault()">
+                </div>
+              </div>
+              <div class="actions">
+                <button type="button" class="btn btn-secondary" onclick="otaSaveSettings()">OTA-Einstellungen speichern</button>
+              </div>
+            </details>
+          </div>
+        </section>
+
         <div class="actions">
           <button type="submit" class="btn">Speichern</button>
           <button type="button" class="btn btn-secondary" onclick="loadConfig()">Verwerfen</button>
@@ -977,6 +1053,7 @@
       document.getElementById('tab-btn-' + tab).classList.add('active');
 
       if (tab === 'config') {
+        loadOtaStatus();
         loadConfig().then(() => {
           updateOledPreviewControls();
           if (!coreScopeAutoLoaded && currentWifiMode !== 'AP') {
@@ -2401,6 +2478,250 @@
         showBanner(data.message || 'Observer schaltet ab (Deep-Sleep).', 'ok');
       } catch (err) {
         showBanner('Abschalten angefordert (Deep-Sleep).', 'ok');
+      }
+    }
+
+    // ---------------------------------------------------------------------
+    // Firmware-Update (OTA)
+    // ---------------------------------------------------------------------
+    let otaPollTimer = null;
+    let otaLastStatus = null;
+
+    function otaHeaders(extra) {
+      const h = Object.assign({}, extra || {});
+      const pw = document.getElementById('ota-password').value;
+      if (pw) h['X-OTA-Password'] = pw;
+      return h;
+    }
+
+    function otaFormatBytes(n) {
+      if (!n && n !== 0) return '--';
+      return n >= 1048576 ? (n / 1048576).toFixed(2) + ' MB' : Math.round(n / 1024) + ' KB';
+    }
+
+    function otaSetProgress(pct, text) {
+      const wrap = document.getElementById('ota-progress-wrap');
+      wrap.style.display = 'block';
+      document.getElementById('ota-progress-bar').style.width = (pct == null ? 0 : pct) + '%';
+      document.getElementById('ota-progress-text').textContent = text || '';
+    }
+
+    function otaSetBusy(busy) {
+      ['ota-check-btn', 'ota-install-btn', 'ota-upload-btn'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.disabled = busy;
+      });
+    }
+
+    function renderOtaStatus(st) {
+      otaLastStatus = st;
+      const info = document.getElementById('ota-info');
+      const warn = document.getElementById('ota-warn');
+      const controls = document.getElementById('ota-controls');
+      info.innerHTML = 'Installiert: <span class="mono">' + escapeHtml(st.current_version) + '</span> &middot; Board: <span class="mono">' +
+        escapeHtml(st.board_env) + '</span> &middot; Partition: <span class="mono">' + escapeHtml(st.running_partition) + '</span>';
+
+      const warnings = [];
+      if (!st.supported) warnings.push('Dieses Board hat keine zweite App-Partition: Updates bitte per USB / Web-Flasher einspielen.');
+      if (st.pending_verify) warnings.push('Neue Firmware laeuft im Probebetrieb und wird nach stabilem Start automatisch bestaetigt.');
+      if (st.rolled_back) warnings.push('Ein vorheriges Update (' + (st.rolled_back_version || 'unbekannt') + ') startete nicht sauber und wurde verworfen.');
+      if (st.supported && !st.password_set) warnings.push('Kein OTA-Passwort gesetzt: jeder im Heimnetz kann Firmware einspielen. Empfehlung: Passwort unter "OTA-Einstellungen" setzen.');
+      warn.style.display = warnings.length ? 'block' : 'none';
+      warn.innerHTML = warnings.map(escapeHtml).join('<br>');
+
+      controls.style.display = st.supported ? 'block' : 'none';
+      document.getElementById('ota-pw-state').textContent = st.password_set ? '(gesetzt)' : '(nicht gesetzt)';
+      const urlEl = document.getElementById('ota-url');
+      if (document.activeElement !== urlEl) urlEl.value = st.ota_url || st.default_ota_url || '';
+
+      const rel = st.latest;
+      const relBox = document.getElementById('ota-release');
+      const installBtn = document.getElementById('ota-install-btn');
+      if (rel) {
+        relBox.style.display = 'block';
+        let title = 'Neuestes Release: <span class="mono">' + escapeHtml(rel.tag) + '</span>';
+        if (rel.newer) title += ' <strong style="color:var(--green);">(Update verfuegbar)</strong>';
+        else title += ' (installierte Version ist aktuell oder neuer)';
+        if (rel.installable) title += ' &middot; ' + escapeHtml(rel.asset_name) + ' (' + otaFormatBytes(rel.asset_size) + ')';
+        else title += ' &middot; <span style="color:var(--yellow);">kein OTA-Image fuer dieses Board</span>';
+        if (rel.html_url && /^https:\/\//.test(rel.html_url)) title += ' &middot; <a href="' + escapeHtml(rel.html_url) + '" target="_blank" rel="noopener" style="color:var(--accent);">Release-Seite</a>';
+        document.getElementById('ota-release-title').innerHTML = title;
+        document.getElementById('ota-release-notes').textContent = rel.notes || '(keine Release-Notes)';
+        installBtn.style.display = rel.installable ? '' : 'none';
+        installBtn.textContent = rel.newer ? 'Jetzt installieren' : 'Erneut installieren';
+      } else {
+        relBox.style.display = 'none';
+        installBtn.style.display = 'none';
+      }
+
+      const busy = ['checking', 'downloading', 'uploading', 'success'].includes(st.state);
+      otaSetBusy(busy);
+      if (st.state === 'downloading' || st.state === 'uploading') {
+        otaSetProgress(st.progress_pct, (st.message || '') + ' ' + otaFormatBytes(st.bytes_written) + ' / ' + otaFormatBytes(st.bytes_total));
+      } else if (st.state === 'checking') {
+        otaSetProgress(null, st.message);
+      } else if (st.state === 'success') {
+        otaSetProgress(100, st.message);
+      } else if (st.state === 'error') {
+        otaSetProgress(0, 'Fehler: ' + (st.message || ''));
+      } else if (st.message) {
+        otaSetProgress(0, st.message);
+      }
+      return busy;
+    }
+
+    async function loadOtaStatus() {
+      try {
+        const res = await fetch('/api/ota/status', { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const st = await res.json();
+        const busy = renderOtaStatus(st);
+        if (st.state === 'success') {
+          otaWaitForReboot();
+        } else if (busy) {
+          otaSchedulePoll();
+        }
+        return st;
+      } catch (err) {
+        document.getElementById('ota-info').textContent = 'OTA-Status nicht verfuegbar: ' + err.message;
+        return null;
+      }
+    }
+
+    function otaSchedulePoll() {
+      clearTimeout(otaPollTimer);
+      otaPollTimer = setTimeout(loadOtaStatus, 1000);
+    }
+
+    function otaWaitForReboot() {
+      clearTimeout(otaPollTimer);
+      otaSetBusy(true);
+      otaSetProgress(100, 'Update installiert. Observer startet neu, Seite wird danach neu geladen...');
+      const started = Date.now();
+      const tryReconnect = async () => {
+        try {
+          const res = await fetch('/api/status', { cache: 'no-store' });
+          if (res.ok && Date.now() - started > 4000) {
+            location.reload();
+            return;
+          }
+        } catch (_) {}
+        if (Date.now() - started > 180000) {
+          otaSetProgress(100, 'Observer antwortet noch nicht. Bitte Seite spaeter manuell neu laden.');
+          return;
+        }
+        otaPollTimer = setTimeout(tryReconnect, 2000);
+      };
+      otaPollTimer = setTimeout(tryReconnect, 4000);
+    }
+
+    async function otaPost(url, opts) {
+      const res = await fetch(url, Object.assign({ method: 'POST' }, opts || {}));
+      let data = {};
+      try { data = await res.json(); } catch (_) {}
+      if (!res.ok) throw new Error(data.message || ('HTTP ' + res.status));
+      return data;
+    }
+
+    async function otaCheck() {
+      try {
+        otaSetBusy(true);
+        await otaPost('/api/ota/check');
+        otaSchedulePoll();
+      } catch (err) {
+        otaSetBusy(false);
+        showBanner('Update-Suche fehlgeschlagen: ' + err.message, 'error');
+      }
+    }
+
+    async function otaInstall() {
+      const rel = otaLastStatus && otaLastStatus.latest;
+      if (!rel) return;
+      if (!confirm('Firmware ' + rel.tag + ' jetzt herunterladen und installieren? Der Observer startet danach neu.')) return;
+      try {
+        otaSetBusy(true);
+        await otaPost('/api/ota/install', { headers: otaHeaders() });
+        otaSchedulePoll();
+      } catch (err) {
+        otaSetBusy(false);
+        showBanner('Installation fehlgeschlagen: ' + err.message, 'error');
+      }
+    }
+
+    function otaUpload() {
+      const input = document.getElementById('ota-file');
+      const file = input.files && input.files[0];
+      if (!file) {
+        showBanner('Bitte zuerst eine .ota- oder .bin-Datei auswaehlen.', 'error');
+        return;
+      }
+      if (file.size > 4 * 1024 * 1024) {
+        showBanner('Datei ist zu gross (' + otaFormatBytes(file.size) + '). Bitte die *.ota-Datei bzw. firmware.bin verwenden, nicht das Merged-Image.', 'error');
+        return;
+      }
+      if (!confirm('Firmware "' + file.name + '" (' + otaFormatBytes(file.size) + ') installieren? Der Observer startet danach neu.')) return;
+
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/ota/upload');
+      const headers = otaHeaders({ 'Content-Type': 'application/octet-stream' });
+      if (document.getElementById('ota-force').checked) headers['X-OTA-Force'] = '1';
+      Object.keys(headers).forEach(k => xhr.setRequestHeader(k, headers[k]));
+      xhr.upload.onprogress = e => {
+        if (e.lengthComputable) {
+          otaSetProgress(Math.round(e.loaded * 100 / e.total), 'Upload ' + otaFormatBytes(e.loaded) + ' / ' + otaFormatBytes(e.total));
+        }
+      };
+      xhr.onload = () => {
+        let data = {};
+        try { data = JSON.parse(xhr.responseText); } catch (_) {}
+        if (xhr.status === 200) {
+          showBanner(data.message || 'Firmware installiert. Neustart...', 'ok');
+          otaWaitForReboot();
+        } else {
+          otaSetBusy(false);
+          otaSetProgress(0, 'Fehler: ' + (data.message || ('HTTP ' + xhr.status)));
+          showBanner('Upload fehlgeschlagen: ' + (data.message || ('HTTP ' + xhr.status)), 'error');
+        }
+      };
+      xhr.onerror = () => {
+        otaSetBusy(false);
+        otaSetProgress(0, 'Verbindung waehrend des Uploads abgebrochen.');
+        showBanner('Upload fehlgeschlagen: Verbindung abgebrochen', 'error');
+      };
+      otaSetBusy(true);
+      otaSetProgress(0, 'Upload startet...');
+      xhr.send(file);
+    }
+
+    async function otaSaveSettings() {
+      const body = {};
+      const newPw = document.getElementById('ota-new-password').value;
+      const removePw = document.getElementById('ota-remove-password').checked;
+      if (removePw) {
+        if (!confirm('OTA-Passwort wirklich entfernen?')) return;
+        body.new_password = '';
+      } else if (newPw) {
+        if (newPw.length < 8) {
+          showBanner('OTA-Passwort muss mindestens 8 Zeichen haben.', 'error');
+          return;
+        }
+        body.new_password = newPw;
+      }
+      body.ota_url = document.getElementById('ota-url').value.trim();
+      try {
+        const data = await otaPost('/api/ota/settings', {
+          headers: otaHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(body)
+        });
+        if (body.new_password !== undefined) {
+          document.getElementById('ota-password').value = body.new_password;
+        }
+        document.getElementById('ota-new-password').value = '';
+        document.getElementById('ota-remove-password').checked = false;
+        showBanner(data.message || 'OTA-Einstellungen gespeichert', 'ok');
+        loadOtaStatus();
+      } catch (err) {
+        showBanner('Speichern fehlgeschlagen: ' + err.message, 'error');
       }
     }
 

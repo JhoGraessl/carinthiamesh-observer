@@ -213,11 +213,17 @@ print(f"[OK] {out_bin} ({out_bin.stat().st_size} Bytes / {size_mb:.2f} MB)")
         [System.IO.File]::WriteAllText($TempMergePy, $MergeScript, [System.Text.UTF8Encoding]::new($false))
         & $PioPython $TempMergePy $PioExe $EsptoolPy $TargetEnv $Version $DistDir
         if ($LASTEXITCODE -ne 0) { throw "merge_bin fehlgeschlagen fuer $TargetEnv" }
+
+        # OTA-Image (nur App) fuer Web-UI-Upload / Online-Update; LilyGO T3-S3 hat keinen 2. App-Slot
+        if ($TargetEnv -ne "lilygo_t3s3") {
+            $OtaSrc = Join-Path $RepoRoot "firmware\.pio\build\$TargetEnv\firmware.bin"
+            Copy-Item -Path $OtaSrc -Destination (Join-Path $DistDir "carinthiamesh-observer-$TargetEnv-$Version.ota") -Force
+        }
     }
 
     Write-Host ""
     Write-Host "Fertige Release-Binaries in dist/:" -ForegroundColor Green
-    Get-ChildItem -Path $DistDir -Filter "carinthiamesh-observer-*-$Version.bin" | Format-Table Name, Length, LastWriteTime -AutoSize
+    Get-ChildItem -Path $DistDir -Filter "carinthiamesh-observer-*-$Version.*" | Format-Table Name, Length, LastWriteTime -AutoSize
 }
 finally {
     $env:PLATFORMIO_BUILD_FLAGS = $PrevBuildFlags

@@ -32,14 +32,14 @@ ESP32-S3 Firmware für einen **passiven MeshCore/CoreScope-Observer** kombiniert
 
 Funkparameter (EU868 MeshCore): `869.618 MHz`, BW `62.5 kHz`, SF `8`, CR `8`, Sync Word `0x12`, Preamble `16`, TX Power `22 dBm`.
 
-| Board | PlatformIO Target | Chip / Funk | Ausstattung | Status |
-| :--- | :--- | :--- | :--- | :--- |
-| **Heltec WiFi LoRa 32 V3** | `heltec_v3` | ESP32-S3 + SX1262 | 0,96" OLED (SSD1306), PRG-Button, Status-LED, Akku-ADC | ✅ **Getestet** |
-| **Heltec WiFi LoRa 32 V4** | `heltec_v4` | ESP32-S3 + SX1262 + PA/FEM | 0,96" OLED (SSD1306), externer PA/FEM, PRG-Button, Status-LED, Akku-ADC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* |
-| **Heltec Wireless Stick Lite V3** | `heltec_wsl3` | ESP32-S3 + SX1262 | Headless (kompakt), PRG-Button, Status-LED, Akku-ADC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* |
-| **LilyGO T3-S3 (SX1262)** | `lilygo_t3s3` | ESP32-S3 + SX1262 | 0,96" OLED (SSD1306), BOOT-Button, Status-LED, Akku-ADC, USB-CDC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* |
-| **Seeed XIAO ESP32-S3** + Wio-SX1262 | `xiao_esp32s3` | ESP32-S3 + SX1262 | Headless, Status-LED, natives USB-CDC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* |
-| **Seeed XIAO ESP32-S3 (Mock)** | `xiao_esp32s3_mock` | ESP32-S3 (ohne Funk) | Entwickler-Target (`MOCK_LORA=1`, 60 s Check-Intervall) | ⚠️ **Vorbereitet / Entwickler-Mock** |
+| Board | PlatformIO Target | Chip / Funk | Ausstattung | Status | OTA-Update (ab v1.1.0) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Heltec WiFi LoRa 32 V3** | `heltec_v3` | ESP32-S3 + SX1262 | 0,96" OLED (SSD1306), PRG-Button, Status-LED, Akku-ADC | ✅ **Getestet** | ⚠️ Vorbereitet / ungetestet |
+| **Heltec WiFi LoRa 32 V4** | `heltec_v4` | ESP32-S3 + SX1262 + PA/FEM | 0,96" OLED (SSD1306), externer PA/FEM, PRG-Button, Status-LED, Akku-ADC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* | ✅ Getestet |
+| **Heltec Wireless Stick Lite V3** | `heltec_wsl3` | ESP32-S3 + SX1262 | Headless (kompakt), PRG-Button, Status-LED, Akku-ADC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* | ⚠️ Vorbereitet / ungetestet |
+| **LilyGO T3-S3 (SX1262)** | `lilygo_t3s3` | ESP32-S3 + SX1262 | 0,96" OLED (SSD1306), BOOT-Button, Status-LED, Akku-ADC, USB-CDC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* | ❌ Nicht verfügbar (nur ein App-Slot) |
+| **Seeed XIAO ESP32-S3** + Wio-SX1262 | `xiao_esp32s3` | ESP32-S3 + SX1262 | Headless, Status-LED, natives USB-CDC | ⚠️ **Vorbereitet / Ungetestet** *(Community-Feedback erwünscht)* | ⚠️ Vorbereitet / ungetestet |
+| **Seeed XIAO ESP32-S3 (Mock)** | `xiao_esp32s3_mock` | ESP32-S3 (ohne Funk) | Entwickler-Target (`MOCK_LORA=1`, 60 s Check-Intervall) | ⚠️ **Vorbereitet / Entwickler-Mock** | – (kein Release-Image) |
 
 ---
 
@@ -76,6 +76,27 @@ Für andere Targets einfach `-e heltec_v4`, `-e heltec_wsl3`, `-e lilygo_t3s3` o
 pio run -d firmware -e heltec_v3 -e heltec_wsl3 -e heltec_v4 -e lilygo_t3s3 -e xiao_esp32s3 -e xiao_esp32s3_mock
 ```
 
+### Updates per WLAN (OTA)
+
+📖 **Bebilderte Schritt-für-Schritt-Anleitung (PC & Handy): [docs/ota/anleitung.md](docs/ota/anleitung.md)**
+
+Nach der ersten Installation per USB lassen sich Updates ohne Kabel einspielen. Die Konfiguration (`/config.json`: WLAN, MQTT, Ed25519-Keypair, Repeater) bleibt dabei unveraendert; die Web-UI ist in der Firmware enthalten und wird mitaktualisiert.
+
+- **Online-Update (Web-UI → Konfiguration → Firmware-Update):** *Nach Updates suchen* fragt das neueste Release ab (Standard: GitHub Releases dieses Repos) und installiert das passende Board-Image `carinthiamesh-observer-<env>-<version>.ota` per HTTPS (Endung `.ota`, damit der Web-Flasher es nicht mit dem Merged-Image verwechselt). Es werden nur veroeffentlichte Releases (Tags `v*`) angeboten, keine Commits auf `main`.
+- **Datei-Upload (offline):** die `.ota`-Datei aus einem Release oder `firmware.bin` aus dem eigenen Build im selben Abschnitt hochladen. Images fuer ein anderes Board werden abgelehnt.
+- **Direkt aus PlatformIO (Entwicklung):**
+  ```bash
+  pio run -d firmware -e heltec_v3 -t upload --upload-port 192.168.1.50
+  # mit gesetztem OTA-Passwort:
+  OBSERVER_OTA_PASSWORD=geheim pio run -d firmware -e heltec_v3 -t upload --upload-port 192.168.1.50
+  ```
+- **Absicherung:** Optionales OTA-Passwort (min. 8 Zeichen, gesalzen gehasht gespeichert). Ohne Passwort ist OTA nur im Heimnetz (STA) moeglich, nie ueber den offenen Setup-AP. Passwort und Update-Quelle sind nur ueber den OTA-Bereich (mit aktuellem Passwort) oder per USB aenderbar, nicht ueber `/api/config`. Vergessenes Passwort per USB zuruecksetzen: `CM_CFG_SET {"ota_password":""}`.
+- **Rollback:** Eine neue Firmware startet im Probebetrieb und wird erst nach 60 s stabilem Lauf mit WLAN-Verbindung bestaetigt. Stuerzt sie ab oder kommt innerhalb von 3 Minuten nicht ins WLAN, bootet automatisch wieder die vorherige Version.
+  > **Hinweis:** Jeder Neustart in diesem Probebetrieb fuehrt zum Rollback. Boards mit nativem USB (Heltec V4, XIAO, LilyGO) werden beim Oeffnen des seriellen Ports zurueckgesetzt – den Monitor in der ersten Minute nach einem Update nur mit `--rts 0 --dtr 0` oeffnen.
+- **Teststand:** OTA ist bisher nur auf dem **Heltec V4** auf Hardware getestet (Upload ueber Web-UI und `--upload-port`, Bestaetigung, Rollback, OTA-Passwort). Heltec V3, Wireless Stick Lite V3 und XIAO ESP32-S3 sind vorbereitet (gleiche 8-MB-Partitionierung), aber fuer OTA **ungetestet** – Rueckmeldungen erwuenscht. Im Zweifel bleibt der Web-Flasher der sichere Weg.
+- **LilyGO T3-S3:** Nutzt `huge_app.csv` mit nur einem App-Slot. OTA ist dort nicht verfuegbar, Updates weiterhin per USB / Web-Flasher.
+- `uploadfs` (LittleFS) ist nur per USB moeglich, da es `/config.json` ueberschreiben wuerde.
+
 ---
 
 ## Konfiguration & USB-Serial-Protokoll (`115200` Baud)
@@ -87,6 +108,7 @@ Neben dem lokalen Webinterface unterstützt die Firmware ein schlankes Zeilen-Pr
 | `CM_CFG_GET` | Gibt die aktuelle Konfiguration als JSON zwischen den Markern `CM_CFG_BEGIN` und `CM_CFG_END` aus. |
 | `CM_CFG_SET <json>` | Übernimmt die übergebenen JSON-Felder (Teil-Update oder Voll-Restore) und speichert sie persistent in `/config.json`. |
 | `CM_REBOOT` | Startet den ESP32-S3 sauber neu. |
+| `CM_CFG_SET {"ota_password":"..."}` | Setzt das OTA-Passwort (`""` entfernt es); optional `"ota_url"` fuer eine eigene Update-Quelle. |
 
 - **Backup-Format (`observer-config-<name>.json`):** Enthält alle Geräte-, WLAN-, MQTT-, Repeater- und Display-Einstellungen sowie das Ed25519-Keypair, sodass beim Umzug oder nach einem Full-Erase die Observer-Identität vollständig erhalten bleibt.
 
@@ -110,6 +132,19 @@ Neben dem lokalen Webinterface unterstützt die Firmware ein schlankes Zeilen-Pr
 | `POST` | `/api/health/trigger_all` | Alle aktivierten Repeater in die Health-Check-Queue legen |
 | `POST` | `/api/keygen` | Neues Ed25519-Keypair generieren und speichern |
 | `POST` | `/api/reboot` | Verzögerter Neustart des ESP32-S3 |
+| `GET` | `/api/ota/status` | OTA-Status: installierte Version, Board, Fortschritt, zuletzt gefundenes Release |
+| `POST` | `/api/ota/check` | Neuestes Release von der Update-Quelle abfragen (asynchron, Ergebnis in `/api/ota/status`) |
+| `POST` | `/api/ota/install` | Gefundenes Release herunterladen und installieren¹ |
+| `POST` | `/api/ota/upload` | Firmware-Image als `application/octet-stream` hochladen und installieren¹ (`X-OTA-Force: 1` ueberspringt die Board-Pruefung) |
+| `POST` | `/api/ota/settings` | `{"new_password": "...", "ota_url": "https://..."}` setzen¹ |
+
+¹ Header `X-OTA-Password: <passwort>`, falls ein OTA-Passwort gesetzt ist; ohne Passwort nur im STA-Modus erlaubt.
+
+---
+
+## Änderungen
+
+Alle Versionen und Änderungen: siehe **[CHANGELOG.md](CHANGELOG.md)**.
 
 ---
 

@@ -82,11 +82,23 @@ jobs:
         run: |
           python3 scripts/merge_bin.py "${{ matrix.env }}" "${{ steps.ver.outputs.version }}" "dist" "pio"
 
+      # OTA-Image (nur App, ohne Bootloader/LittleFS) fuer Web-UI-Upload und Online-Update.
+      # Endung .ota statt .bin: der Web-Flasher (health-addon) beruecksichtigt nur .bin-Assets und
+      # flasht so weiterhin ausschliesslich das Merged-Image.
+      # LilyGO T3-S3 (huge_app.csv, nur ein App-Slot) unterstuetzt kein OTA -> kein OTA-Image.
+      - name: Copy OTA image
+        if: matrix.env != 'lilygo_t3s3'
+        run: |
+          cp "firmware/.pio/build/${{ matrix.env }}/firmware.bin" \
+             "dist/carinthiamesh-observer-${{ matrix.env }}-${{ steps.ver.outputs.version }}.ota"
+
       - name: Upload merged binary artifact
         uses: actions/upload-artifact@v4
         with:
           name: firmware-${{ matrix.env }}
-          path: dist/carinthiamesh-observer-${{ matrix.env }}-*.bin
+          path: |
+            dist/carinthiamesh-observer-${{ matrix.env }}-*.bin
+            dist/carinthiamesh-observer-${{ matrix.env }}-*.ota
           retention-days: 7
 
   release:
@@ -105,7 +117,7 @@ jobs:
           merge-multiple: true
 
       - name: List release binaries
-        run: ls -lh dist/*.bin
+        run: ls -lh dist/*.bin dist/*.ota
 
       - name: Create or update GitHub Release
         env:
@@ -113,9 +125,9 @@ jobs:
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.bin --clobber
+            gh release upload "$TAG" dist/*.bin dist/*.ota --clobber
           else
-            gh release create "$TAG" dist/*.bin \
+            gh release create "$TAG" dist/*.bin dist/*.ota \
               --title "$TAG" \
               --generate-notes
           fi

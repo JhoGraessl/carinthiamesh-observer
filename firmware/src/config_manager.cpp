@@ -3,7 +3,10 @@
 #include <ArduinoJson.h>
 #include <Ed25519.h>
 #include <LittleFS.h>
+#include <esp_idf_version.h>
+#include <esp_random.h>
 #include <esp_system.h>
+#include <mbedtls/sha256.h>
 
 String ConfigManager::defaultNodeName() {
     const uint64_t mac = ESP.getEfuseMac();
@@ -103,7 +106,7 @@ bool ConfigManager::load() {
         return false;
     }
 
-    bool ok = fromJson(content);
+    bool ok = fromJson(content, true);
     if (ok) {
         Serial.printf("[CONFIG] Konfiguration geladen: Node=%s, IATA=%s, Brokers=%u, Repeaters=%u\n",
                       _config.nodeName.c_str(),
@@ -119,7 +122,7 @@ bool ConfigManager::save() const {
         return false;
     }
 
-    String serialized = toJson(true);
+    String serialized = toJson(true, true);
 
     // Atomares Schreiben ueber temporaere Datei
     File tmp = LittleFS.open(CONFIG_TMP_PATH, "w");
@@ -320,7 +323,7 @@ String ConfigManager::bytesToHex(const uint8_t* data, size_t len) {
     return out;
 }
 
-String ConfigManager::toJson(bool includePrivateKey) const {
+String ConfigManager::toJson(bool includePrivateKey, bool forStorage) const {
     JsonDocument doc;
 
     doc["node_name"] = _config.nodeName;
@@ -344,6 +347,12 @@ String ConfigManager::toJson(bool includePrivateKey) const {
 
     if (includePrivateKey) {
         doc["private_key"] = _config.privateKey;
+    }
+
+    doc["ota_url"] = _config.otaUrl;
+    doc["ota_password_set"] = !_config.otaPasswordHash.isEmpty();
+    if (forStorage) {
+        doc["ota_password_hash"] = _config.otaPasswordHash;
     }
 
     JsonObject wifi = doc["wifi"].to<JsonObject>();
@@ -390,7 +399,7 @@ String ConfigManager::toJson(bool includePrivateKey) const {
     return output;
 }
 
-bool ConfigManager::fromJson(const String& jsonStr) {
+bool ConfigManager::fromJson(const String& jsonStr, bool fromStorage) {
     JsonDocument doc;
     DeserializationError err = deserializeJson(doc, jsonStr);
     if (err || !doc.is<JsonObject>()) {
@@ -449,6 +458,17 @@ bool ConfigManager::fromJson(const String& jsonStr) {
     if (rawLedBright < 10) rawLedBright = 10;
     if (rawLedBright > 255) rawLedBright = 255;
     parsed.ledBrightness = static_cast<uint8_t>(rawLedBright);
+
+    // OTA-Einstellungen: aus /config.json laden, bei Web-API-Payloads (POST/Import) immer beibehalten
+    if (fromStorage) {
+        parsed.otaPasswordHash = doc["ota_password_hash"] | "";
+        String url = doc["ota_url"] | DEFAULT_OTA_URL;
+        url.trim();
+        parsed.otaUrl = isValidOtaUrl(url) ? url : String(DEFAULT_OTA_URL);
+    } else {
+        parsed.otaPasswordHash = _config.otaPasswordHash;
+        parsed.otaUrl = _config.otaUrl;
+    }
 
     // Bestehendes Keypair beibehalten, wenn im API-Payload kein private_key mitgesendet wurde
     String incomingPriv = doc["private_key"] | "";
@@ -679,6 +699,18 @@ bool ConfigManager::mergeFromJson(const String& jsonStr, String& outError) {
     if (!doc["wifi_ssid"].isNull()) merged.wifiSsid = doc["wifi_ssid"] | "";
     if (!doc["wifi_pass"].isNull()) merged.wifiPass = doc["wifi_pass"] | "";
 
+    // USB-Serial (physischer Zugriff): OTA-Passwort setzen/zuruecksetzen ("" = entfernen) und Update-URL
+    if (!doc["ota_url"].isNull()) {
+        String url = doc["ota_url"] | "";
+        url.trim();
+        if (url.isEmpty()) url = DEFAULT_OTA_URL;
+        if (!isValidOtaUrl(url)) {
+            outError = "ota_url must start with https://";
+            return false;
+        }
+        merged.otaUrl = url;
+    }
+
     if (!doc["display_autorotate"].isNull()) merged.displayAutorotate = doc["display_autorotate"] | false;
     if (!doc["display_idle_timeout_s"].isNull()) merged.displayIdleTimeoutS = doc["display_idle_timeout_s"] | 60;
     if (!doc["display_screensaver"].isNull()) merged.displayScreensaver = normalizeScreensaver(doc["display_screensaver"] | "dotwave");
@@ -791,6 +823,74 @@ bool ConfigManager::mergeFromJson(const String& jsonStr, String& outError) {
         }
     }
 
+    const bool otaPassGiven = !doc["ota_password"].isNull();
+    const String otaPass = doc["ota_password"] | "";
+
     _config = std::move(merged);
+    if (otaPassGiven) {
+        setOtaPassword(otaPass);
+    }
     return true;
+}
+
+namespace {
+String sha256Hex(const String& salt, const String& password) {
+    uint8_t digest[32];
+    mbedtls_sha256_context ctx;
+    mbedtls_sha256_init(&ctx);
+#if ESP_IDF_VERSION_MAJOR >= 5
+    mbedtls_sha256_starts(&ctx, 0);
+    mbedtls_sha256_update(&ctx, reinterpret_cast<const uint8_t*>(salt.c_str()), salt.length());
+    mbedtls_sha256_update(&ctx, reinterpret_cast<const uint8_t*>(password.c_str()), password.length());
+    mbedtls_sha256_finish(&ctx, digest);
+#else
+    mbedtls_sha256_starts_ret(&ctx, 0);
+    mbedtls_sha256_update_ret(&ctx, reinterpret_cast<const uint8_t*>(salt.c_str()), salt.length());
+    mbedtls_sha256_update_ret(&ctx, reinterpret_cast<const uint8_t*>(password.c_str()), password.length());
+    mbedtls_sha256_finish_ret(&ctx, digest);
+#endif
+    mbedtls_sha256_free(&ctx);
+    char hex[65];
+    for (size_t i = 0; i < 32; ++i) {
+        snprintf(hex + i * 2, 3, "%02x", digest[i]);
+    }
+    return String(hex);
+}
+}  // namespace
+
+bool ConfigManager::hasOtaPassword() const {
+    return !_config.otaPasswordHash.isEmpty();
+}
+
+bool ConfigManager::checkOtaPassword(const String& password) const {
+    const int sep = _config.otaPasswordHash.indexOf('$');
+    if (sep <= 0) {
+        return false;
+    }
+    const String salt = _config.otaPasswordHash.substring(0, sep);
+    const String expected = _config.otaPasswordHash.substring(sep + 1);
+    const String actual = sha256Hex(salt, password);
+    if (actual.length() != expected.length()) {
+        return false;
+    }
+    uint8_t diff = 0;  // konstante Laufzeit
+    for (size_t i = 0; i < actual.length(); ++i) {
+        diff |= static_cast<uint8_t>(actual[i] ^ expected[i]);
+    }
+    return diff == 0;
+}
+
+void ConfigManager::setOtaPassword(const String& password) {
+    if (password.isEmpty()) {
+        _config.otaPasswordHash = "";
+        return;
+    }
+    uint8_t saltBytes[16];
+    esp_fill_random(saltBytes, sizeof(saltBytes));
+    const String salt = bytesToHex(saltBytes, sizeof(saltBytes));
+    _config.otaPasswordHash = salt + "$" + sha256Hex(salt, password);
+}
+
+bool ConfigManager::isValidOtaUrl(const String& url) {
+    return url.startsWith("https://") && url.length() > 12 && url.length() < 512;
 }

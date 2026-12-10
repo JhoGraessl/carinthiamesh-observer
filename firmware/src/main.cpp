@@ -19,6 +19,7 @@ extern "C" esp_err_t esp_crt_bundle_attach(void* conf);
 #include "display_manager.h"
 #include "event_log.h"
 #include "lora_handler.h"
+#include "ota_manager.h"
 #include "web_server.h"
 
 namespace {
@@ -47,7 +48,8 @@ struct MqttBrokerSlot {
 
 ConfigManager configManager;
 LoraHandler loraHandler(configManager);
-ObserverWebServer webServer(configManager, loraHandler, 80);
+OtaManager otaManager(configManager);
+ObserverWebServer webServer(configManager, loraHandler, otaManager, 80);
 DisplayManager displayManager;
 
 MqttBrokerSlot mqttSlots[ConfigManager::MAX_MQTT_BROKERS];
@@ -577,6 +579,11 @@ void setup() {
     // 0. Konfiguration aus LittleFS laden
     configManager.begin();
     EventLog::instance().log("SYS", "info", "Observer gestartet (" + String(FIRMWARE_VERSION) + ")");
+    otaManager.begin();
+    otaManager.setRebootCallback([]() {
+        rebootRequestedAtMs = millis();
+        rebootScheduled = true;
+    });
 
     // 1. Display (falls vorhanden) mit geladener Config & Callbacks starten
     DisplayCallbacks dispCb;
@@ -653,6 +660,7 @@ void loop() {
     }
 
     processSerialCommands();
+    otaManager.loop(!isApMode && WiFi.status() == WL_CONNECTED, configManager.hasValidWifi());
 
     if (rebootScheduled && (millis() - rebootRequestedAtMs) >= REBOOT_DELAY_MS) {
         Serial.println("[SYS] Neustart wird ausgefuehrt...");
