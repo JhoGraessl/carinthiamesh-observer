@@ -29,6 +29,9 @@ struct MqttBrokerConfig {
     bool pubHealth = true;
 };
 
+// GitHub-Releases-API (oder kompatibler JSON-Endpoint: tag_name, body, assets[].name/browser_download_url)
+#define DEFAULT_OTA_URL "https://api.github.com/repos/carinthiamesh/observer-firmware/releases/latest"
+
 struct ObserverConfig {
     String nodeName;
     String iata = "KLU";
@@ -57,6 +60,11 @@ struct ObserverConfig {
     uint8_t ledBrightness = 140;   // 10..255 (PWM Max-Helligkeit)
 
     std::vector<RepeaterConfig> repeaters;
+
+    // OTA-Updates: nur ueber /api/ota/settings (Passwort-geschuetzt) oder USB-Serial aenderbar,
+    // nie ueber das offene /api/config.
+    String otaPasswordHash;  // "<salt-hex>$<sha256-hex>" oder leer (kein Passwort gesetzt)
+    String otaUrl = DEFAULT_OTA_URL;
 };
 
 class ConfigManager {
@@ -86,9 +94,16 @@ public:
     String getResolvedPacketsTopic(const String& iataOverride = "") const;
     String getResolvedHealthTopic() const;
 
-    String toJson(bool includePrivateKey = false) const;
-    bool fromJson(const String& jsonStr);
+    // forStorage=true: inkl. OTA-Passwort-Hash (nur fuer /config.json auf LittleFS)
+    String toJson(bool includePrivateKey = false, bool forStorage = false) const;
+    // fromStorage=true: OTA-Felder werden uebernommen (sonst bleiben sie unveraendert)
+    bool fromJson(const String& jsonStr, bool fromStorage = false);
     bool mergeFromJson(const String& jsonStr, String& outError);
+
+    bool hasOtaPassword() const;
+    bool checkOtaPassword(const String& password) const;
+    void setOtaPassword(const String& password);  // leer = Passwort entfernen
+    static bool isValidOtaUrl(const String& url);
 
     static bool isValidHex(const String& str, size_t expectedLen);
     static bool isValidHop2Byte(const String& hop);

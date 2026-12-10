@@ -6,15 +6,29 @@
 #include <WiFi.h>
 #include <time.h>
 
+#include "generated/web_ui_gz.h"
+
 namespace {
 constexpr size_t MAX_CONFIG_BODY_BYTES = 16384;
+constexpr size_t MAX_OTA_SETTINGS_BYTES = 2048;
+
+void sendJsonStatus(AsyncWebServerRequest* request, int code, const char* status, const String& message) {
+    JsonDocument doc;
+    doc["status"] = status;
+    doc["message"] = message;
+    String out;
+    serializeJson(doc, out);
+    request->send(code, "application/json", out);
+}
 }
 
 ObserverWebServer::ObserverWebServer(ConfigManager& configManager,
                                      LoraHandler& loraHandler,
+                                     OtaManager& otaManager,
                                      uint16_t port)
     : _configManager(configManager),
       _loraHandler(loraHandler),
+      _otaManager(otaManager),
       _server(port) {}
 
 void ObserverWebServer::begin(const SystemStatusProvider& statusProvider) {
@@ -85,19 +99,57 @@ void ObserverWebServer::begin(const SystemStatusProvider& statusProvider) {
         handlePostShutdown(request);
     });
 
+    // --- OTA-Updates ---
+    _server.on("/api/ota/status", HTTP_GET, [this](AsyncWebServerRequest* request) {
+        handleGetOtaStatus(request);
+    });
+
+    _server.on("/api/ota/check", HTTP_POST, [this](AsyncWebServerRequest* request) {
+        handlePostOtaCheck(request);
+    });
+
+    _server.on("/api/ota/install", HTTP_POST, [this](AsyncWebServerRequest* request) {
+        handlePostOtaInstall(request);
+    });
+
+    _server.on(
+        "/api/ota/upload",
+        HTTP_POST,
+        [this](AsyncWebServerRequest* request) { handleOtaUploadDone(request); },
+        nullptr,
+        [this](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
+            handleOtaUploadBody(request, data, len, index, total);
+        }
+    );
+
+    _server.on(
+        "/api/ota/settings",
+        HTTP_POST,
+        [](AsyncWebServerRequest* request) {
+            if (request->contentLength() == 0) {
+                request->send(400, "application/json", "{\"status\":\"error\",\"message\":\"Leerer Request-Body\"}");
+            }
+        },
+        nullptr,
+        [this](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
+            handleOtaSettingsBody(request, data, len, index, total);
+        }
+    );
+
+    // Web-UI aus der Firmware (eingebettete Kopie von data/index.html), damit OTA-Updates die
+    // passende UI mitbringen. Vor serveStatic registriert -> hat Vorrang vor LittleFS/index.html.
+    _server.on("/", HTTP_GET, [this](AsyncWebServerRequest* request) { handleWebUi(request); });
+    _server.on("/index.html", HTTP_GET, [this](AsyncWebServerRequest* request) { handleWebUi(request); });
+
     // Statische Dateien aus LittleFS ausliefern
     _server.serveStatic("/", LittleFS, "/").setDefaultFile("index.html");
 
-    _server.onNotFound([](AsyncWebServerRequest* request) {
+    _server.onNotFound([this](AsyncWebServerRequest* request) {
         if (request->url().startsWith("/api/")) {
             request->send(404, "application/json", "{\"status\":\"error\",\"message\":\"Endpoint nicht gefunden\"}");
             return;
         }
-        if (LittleFS.exists("/index.html")) {
-            request->send(LittleFS, "/index.html", "text/html");
-        } else {
-            request->send(404, "text/plain", "index.html nicht im LittleFS gefunden. Bitte LittleFS flashen.");
-        }
+        handleWebUi(request);
     });
 
     _server.begin();
@@ -413,4 +465,244 @@ void ObserverWebServer::handlePostShutdown(AsyncWebServerRequest* request) {
     if (_statusProvider.requestShutdown) {
         _statusProvider.requestShutdown();
     }
+}
+
+void ObserverWebServer::handleWebUi(AsyncWebServerRequest* request) {
+    AsyncWebServerResponse* response = request->beginResponse(200, "text/html", WEB_UI_GZ, WEB_UI_GZ_LEN);
+    response->addHeader("Content-Encoding", "gzip");
+    response->addHeader("Cache-Control", "no-cache");
+    request->send(response);
+}
+
+// ---------------------------------------------------------------------------
+// OTA
+// ---------------------------------------------------------------------------
+
+bool ObserverWebServer::authorizeOta(AsyncWebServerRequest* request, String& outMsg, int& outCode) {
+    const unsigned long now = millis();
+    if (_otaAuthBlockedUntilMs != 0 && static_cast<long>(_otaAuthBlockedUntilMs - now) > 0) {
+        outCode = 429;
+        outMsg = "Zu viele Fehlversuche, bitte kurz warten";
+        return false;
+    }
+
+    if (!_configManager.hasOtaPassword()) {
+        // Ohne Passwort nur im Heimnetz (STA), nie ueber den offenen Setup-AP.
+        const bool apMode = _statusProvider.isApMode ? _statusProvider.isApMode() : false;
+        if (apMode) {
+            outCode = 403;
+            outMsg = "OTA ueber den offenen Setup-AP ist nur mit gesetztem OTA-Passwort erlaubt";
+            return false;
+        }
+        return true;
+    }
+
+    const String given = request->hasHeader("X-OTA-Password") ? request->header("X-OTA-Password") : String();
+    if (given.isEmpty()) {
+        outCode = 401;
+        outMsg = "OTA-Passwort erforderlich";
+        return false;
+    }
+    if (!_configManager.checkOtaPassword(given)) {
+        if (_otaAuthFailures < 30) _otaAuthFailures++;
+        _otaAuthBlockedUntilMs = now + 1000UL * _otaAuthFailures;
+        if (_otaAuthBlockedUntilMs == 0) _otaAuthBlockedUntilMs = 1;
+        EventLog::instance().log("SYS", "warn", "OTA: Falsches Passwort von " + request->client()->remoteIP().toString());
+        outCode = 401;
+        outMsg = "Falsches OTA-Passwort";
+        return false;
+    }
+    _otaAuthFailures = 0;
+    _otaAuthBlockedUntilMs = 0;
+    return true;
+}
+
+void ObserverWebServer::handleGetOtaStatus(AsyncWebServerRequest* request) {
+    JsonDocument doc;
+    _otaManager.toJson(doc.to<JsonObject>());
+    String out;
+    serializeJson(doc, out);
+    request->send(200, "application/json", out);
+}
+
+void ObserverWebServer::handlePostOtaCheck(AsyncWebServerRequest* request) {
+    const bool apMode = _statusProvider.isApMode ? _statusProvider.isApMode() : false;
+    if (apMode) {
+        sendJsonStatus(request, 409, "error", "Kein Internet im Setup-AP-Modus. Bitte zuerst WLAN konfigurieren oder Datei-Upload nutzen.");
+        return;
+    }
+    String err;
+    if (!_otaManager.startCheck(err)) {
+        sendJsonStatus(request, 409, "error", err);
+        return;
+    }
+    sendJsonStatus(request, 202, "ok", "Suche nach Updates gestartet");
+}
+
+void ObserverWebServer::handlePostOtaInstall(AsyncWebServerRequest* request) {
+    String msg;
+    int code = 0;
+    if (!authorizeOta(request, msg, code)) {
+        sendJsonStatus(request, code, "error", msg);
+        return;
+    }
+    String err;
+    if (!_otaManager.startInstall(err)) {
+        sendJsonStatus(request, 409, "error", err);
+        return;
+    }
+    sendJsonStatus(request, 202, "ok", "Update wird heruntergeladen und installiert");
+}
+
+void ObserverWebServer::handleOtaUploadBody(AsyncWebServerRequest* request,
+                                            uint8_t* data,
+                                            size_t len,
+                                            size_t index,
+                                            size_t total) {
+    if (index == 0) {
+        if (_uploadRequest != nullptr) {
+            // Anderer Upload laeuft bereits -> diesen Request ignorieren (Antwort im Done-Handler)
+            return;
+        }
+        _uploadRequest = request;
+        _uploadCode = 0;
+        _uploadMsg = "";
+        // Bei Verbindungsabbruch (auch nach Ablehnung) Upload-Slot freigeben und ggf. abbrechen
+        request->onDisconnect([this, request]() {
+            if (_uploadRequest == request) {
+                _otaManager.uploadAbort("Upload abgebrochen (Verbindung getrennt)");
+                _uploadRequest = nullptr;
+            }
+        });
+
+        String msg;
+        int code = 0;
+        if (!authorizeOta(request, msg, code)) {
+            _uploadCode = code;
+            _uploadMsg = msg;
+            return;
+        }
+        const bool force = request->hasHeader("X-OTA-Force") && request->header("X-OTA-Force") == "1";
+        String err;
+        if (!_otaManager.uploadBegin(total, force, err)) {
+            _uploadCode = 409;
+            _uploadMsg = err;
+            return;
+        }
+    }
+
+    if (_uploadRequest != request || _uploadCode != 0) {
+        return;  // abgelehnt oder fremder Request: restliche Daten verwerfen
+    }
+
+    String err;
+    if (!_otaManager.uploadWrite(data, len, err)) {
+        _uploadCode = 400;
+        _uploadMsg = err;
+        return;
+    }
+
+    if (index + len == total) {
+        if (!_otaManager.uploadEnd(err)) {
+            _uploadCode = 400;
+            _uploadMsg = err;
+            return;
+        }
+        _uploadCode = 200;
+        _uploadMsg = "Firmware installiert. Observer startet neu...";
+    }
+}
+
+void ObserverWebServer::handleOtaUploadDone(AsyncWebServerRequest* request) {
+    if (_uploadRequest != request) {
+        if (request->contentLength() == 0) {
+            sendJsonStatus(request, 400, "error", "Leerer Upload");
+        } else {
+            sendJsonStatus(request, 409, "error", "Es laeuft bereits ein Upload");
+        }
+        return;
+    }
+    _uploadRequest = nullptr;
+    int code = _uploadCode;
+    String msg = _uploadMsg;
+    if (code == 0) {
+        // Body unvollstaendig (sollte nicht vorkommen) -> Vorgang verwerfen
+        _otaManager.uploadAbort("Upload unvollstaendig");
+        code = 400;
+        msg = "Upload unvollstaendig";
+    }
+    sendJsonStatus(request, code, code == 200 ? "ok" : "error", msg);
+}
+
+void ObserverWebServer::handleOtaSettingsBody(AsyncWebServerRequest* request,
+                                              uint8_t* data,
+                                              size_t len,
+                                              size_t index,
+                                              size_t total) {
+    if (total == 0 || total > MAX_OTA_SETTINGS_BYTES) {
+        if (index == 0) sendJsonStatus(request, 413, "error", "Payload zu gross oder leer");
+        return;
+    }
+    if (index == 0) {
+        _settingsRequest = request;
+        _settingsBody = "";
+        _settingsBody.reserve(total);
+    }
+    if (_settingsRequest != request) {
+        return;
+    }
+    for (size_t i = 0; i < len; ++i) {
+        _settingsBody += static_cast<char>(data[i]);
+    }
+    if (index + len != total) {
+        return;
+    }
+    _settingsRequest = nullptr;
+
+    // Passwort-Pruefung erfolgt hier ueber das Header-Feld X-OTA-Password (aktuelles Passwort)
+    String msg;
+    int code = 0;
+    if (!authorizeOta(request, msg, code)) {
+        sendJsonStatus(request, code, "error", msg);
+        return;
+    }
+
+    JsonDocument doc;
+    if (deserializeJson(doc, _settingsBody) || !doc.is<JsonObject>()) {
+        sendJsonStatus(request, 400, "error", "Ungueltiges JSON");
+        return;
+    }
+    _settingsBody = "";
+
+    auto& cfg = _configManager.getConfig();
+    const String oldHash = cfg.otaPasswordHash;
+    const String oldUrl = cfg.otaUrl;
+
+    if (!doc["ota_url"].isNull()) {
+        String url = doc["ota_url"] | "";
+        url.trim();
+        if (url.isEmpty()) url = DEFAULT_OTA_URL;
+        if (!ConfigManager::isValidOtaUrl(url)) {
+            sendJsonStatus(request, 400, "error", "Update-URL muss mit https:// beginnen");
+            return;
+        }
+        cfg.otaUrl = url;
+    }
+    if (!doc["new_password"].isNull()) {
+        const String pw = doc["new_password"] | "";
+        if (!pw.isEmpty() && pw.length() < 8) {
+            sendJsonStatus(request, 400, "error", "OTA-Passwort muss mindestens 8 Zeichen haben");
+            return;
+        }
+        _configManager.setOtaPassword(pw);
+    }
+
+    if (!_configManager.save()) {
+        cfg.otaPasswordHash = oldHash;
+        cfg.otaUrl = oldUrl;
+        sendJsonStatus(request, 500, "error", "Speichern auf LittleFS fehlgeschlagen");
+        return;
+    }
+    EventLog::instance().log("SYS", "info", "OTA: Einstellungen geaendert");
+    sendJsonStatus(request, 200, "ok", "OTA-Einstellungen gespeichert");
 }
