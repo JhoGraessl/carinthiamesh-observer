@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.1.0 (unveröffentlicht)
+## v1.1.0 (2026-12-10)
 
 ### OTA-Firmware-Updates über WLAN ([#2](https://github.com/carinthiamesh/observer-firmware/issues/2), [#1](https://github.com/carinthiamesh/observer-firmware/pull/1))
 - **Web-UI → Konfiguration → Firmware-Update:**
