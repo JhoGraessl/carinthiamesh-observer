@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <vector>
+#include "board_config.h"
 
 struct RepeaterConfig {
     String name;
@@ -58,6 +59,9 @@ struct ObserverConfig {
     bool ledEnabled = true;
     String ledMode = "fade";       // fade, blink, off
     uint8_t ledBrightness = 140;   // 10..255 (PWM Max-Helligkeit)
+
+    int8_t loraTxPowerDbm = LORA_DEFAULT_TX_POWER_DBM;
+    bool loraLnaEnabled = false;   // Default AUS (Bypass auf kompatiblen V4.3 KCT8103L)
 
     std::vector<RepeaterConfig> repeaters;
 

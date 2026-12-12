@@ -216,6 +216,14 @@ void ObserverWebServer::handleGetStatus(AsyncWebServerRequest* request) {
     doc["health_topic"] = _configManager.getResolvedHealthTopic();
     doc["lora_ready"] = _loraHandler.isReady();
     doc["lora_mock"] = _loraHandler.isMock();
+    doc["has_fem"] = _loraHandler.hasFem();
+    doc["fem_type"] = _loraHandler.getFemTypeName();
+    doc["lna_can_control"] = _loraHandler.canControlLna();
+    doc["lora_lna_enabled"] = _loraHandler.isLnaEnabled();
+    doc["lora_tx_power"] = _loraHandler.getTxPowerDbm();
+    doc["lora_tx_power_min"] = LORA_MIN_TX_POWER_DBM;
+    doc["lora_tx_power_max"] = LORA_MAX_TX_POWER_DBM;
+    doc["lora_tx_power_default"] = LORA_DEFAULT_TX_POWER_DBM;
     doc["trace_in_progress"] = _loraHandler.isTraceInProgress();
     doc["packets_received"] = _loraHandler.getPacketsReceived();
     if (_loraHandler.hasNoiseFloor()) {

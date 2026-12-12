@@ -351,6 +351,8 @@ String ConfigManager::toJson(bool includePrivateKey, bool forStorage) const {
 
     doc["ota_url"] = _config.otaUrl;
     doc["ota_password_set"] = !_config.otaPasswordHash.isEmpty();
+    doc["lora_tx_power"] = _config.loraTxPowerDbm;
+    doc["lora_lna_enabled"] = _config.loraLnaEnabled;
     if (forStorage) {
         doc["ota_password_hash"] = _config.otaPasswordHash;
     }
@@ -458,6 +460,12 @@ bool ConfigManager::fromJson(const String& jsonStr, bool fromStorage) {
     if (rawLedBright < 10) rawLedBright = 10;
     if (rawLedBright > 255) rawLedBright = 255;
     parsed.ledBrightness = static_cast<uint8_t>(rawLedBright);
+
+    int rawTxPwr = doc["lora_tx_power"] | static_cast<int>(_config.loraTxPowerDbm);
+    if (rawTxPwr < LORA_MIN_TX_POWER_DBM) rawTxPwr = LORA_MIN_TX_POWER_DBM;
+    if (rawTxPwr > LORA_MAX_TX_POWER_DBM) rawTxPwr = LORA_MAX_TX_POWER_DBM;
+    parsed.loraTxPowerDbm = static_cast<int8_t>(rawTxPwr);
+    parsed.loraLnaEnabled = doc["lora_lna_enabled"] | _config.loraLnaEnabled;
 
     // OTA-Einstellungen: aus /config.json laden, bei Web-API-Payloads (POST/Import) immer beibehalten
     if (fromStorage) {
@@ -729,6 +737,15 @@ bool ConfigManager::mergeFromJson(const String& jsonStr, String& outError) {
         if (lb < 10) lb = 10;
         if (lb > 255) lb = 255;
         merged.ledBrightness = static_cast<uint8_t>(lb);
+    }
+    if (!doc["lora_tx_power"].isNull()) {
+        int pwr = doc["lora_tx_power"] | LORA_DEFAULT_TX_POWER_DBM;
+        if (pwr < LORA_MIN_TX_POWER_DBM) pwr = LORA_MIN_TX_POWER_DBM;
+        if (pwr > LORA_MAX_TX_POWER_DBM) pwr = LORA_MAX_TX_POWER_DBM;
+        merged.loraTxPowerDbm = static_cast<int8_t>(pwr);
+    }
+    if (!doc["lora_lna_enabled"].isNull()) {
+        merged.loraLnaEnabled = doc["lora_lna_enabled"] | false;
     }
 
     if (!doc["status_topic"].isNull()) {

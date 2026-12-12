@@ -5,6 +5,7 @@
 #include <WiFi.h>
 #include <cmath>
 #include <cstring>
+#include <driver/rtc_io.h>
 #include <esp_idf_version.h>
 #include <esp_system.h>
 #include <time.h>
@@ -49,14 +50,13 @@ bool LoraHandler::begin() {
 #else
     Serial.printf("[LORA] Initialisiere SX1262 (%s)...\n", HARDWARE_MODEL);
 
-#if defined(LORA_PA_POWER_PIN) && (LORA_PA_POWER_PIN >= 0)
-    pinMode(LORA_PA_POWER_PIN, OUTPUT);
-    digitalWrite(LORA_PA_POWER_PIN, HIGH);
-#endif
-#if defined(LORA_PA_EN_PIN) && (LORA_PA_EN_PIN >= 0)
-    pinMode(LORA_PA_EN_PIN, OUTPUT);
-    digitalWrite(LORA_PA_EN_PIN, HIGH);
-#endif
+    const auto& cfg = _configManager.getConfig();
+    _txPowerDbm = cfg.loraTxPowerDbm;
+    if (_txPowerDbm < LORA_MIN_TX_POWER_DBM) _txPowerDbm = LORA_MIN_TX_POWER_DBM;
+    if (_txPowerDbm > LORA_MAX_TX_POWER_DBM) _txPowerDbm = LORA_MAX_TX_POWER_DBM;
+    _lnaEnabled = cfg.loraLnaEnabled;
+
+    femInit();
 
     SPI.begin(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_CS);
 
@@ -69,7 +69,7 @@ bool LoraHandler::begin() {
         LORA_SF,
         LORA_CR,
         RADIOLIB_SX126X_SYNC_WORD_PRIVATE,
-        LORA_TX_POWER_DBM,
+        _txPowerDbm,
         LORA_PREAMBLE_LEN,
         LORA_TCXO_VOLTAGE,
         false
@@ -91,6 +91,7 @@ bool LoraHandler::begin() {
 #endif
     _radio->setCRC(true);
     _radio->setPacketReceivedAction(onDio1Interrupt);
+    femSetRxMode();
 
     // Starte passiven Empfang fuer CoreScope/MeshCore Observer-Betrieb
     _rxInterruptFlag = false;
@@ -100,17 +101,144 @@ bool LoraHandler::begin() {
     }
 
     _radioReady = true;
-    Serial.printf("[LORA] SX1262 bereit auf %.3f MHz (BW %.1f kHz, SF %u, CR %u, TCXO %.1fV).\n",
-                  LORA_FREQ_MHZ, LORA_BW_KHZ, LORA_SF, LORA_CR, LORA_TCXO_VOLTAGE);
-    EventLog::instance().logf("SYS", "ok", "SX1262 bereit auf %.3f MHz (BW %.1f, SF%u)",
-                              LORA_FREQ_MHZ, LORA_BW_KHZ, LORA_SF);
+    Serial.printf("[LORA] SX1262 bereit auf %.3f MHz (BW %.1f kHz, SF %u, CR %u, TX %d dBm, FEM=%s, TCXO %.1fV).\n",
+                  LORA_FREQ_MHZ, LORA_BW_KHZ, LORA_SF, LORA_CR,
+                  static_cast<int>(_txPowerDbm), getFemTypeName(), LORA_TCXO_VOLTAGE);
+    EventLog::instance().logf("SYS", "ok", "SX1262 bereit auf %.3f MHz (TX %d dBm, FEM %s)",
+                              LORA_FREQ_MHZ, static_cast<int>(_txPowerDbm), getFemTypeName());
     return true;
 #endif
+}
+
+const char* LoraHandler::getFemTypeName() const {
+    switch (_femType) {
+        case LoraFemType::GC1109:   return "GC1109";
+        case LoraFemType::KCT8103L: return "KCT8103L";
+        default:                    return "none";
+    }
+}
+
+void LoraHandler::femInit() {
+#if HAS_LORA_FEM
+    pinMode(LORA_PA_POWER_PIN, OUTPUT);
+    digitalWrite(LORA_PA_POWER_PIN, HIGH);
+    rtc_gpio_hold_dis(static_cast<gpio_num_t>(LORA_PA_POWER_PIN));
+    delay(2);
+
+    // Automatische FEM-Erkennung ueber den internen Pull-Widerstand an GPIO 2 (CSD):
+    // GC1109 (Heltec V4.2): interner Pull-Down -> LOW  (LNA nicht per SW schaltbar)
+    // KCT8103L (Heltec V4.3): interner Pull-Up -> HIGH (LNA per CTX schaltbar)
+    rtc_gpio_hold_dis(static_cast<gpio_num_t>(LORA_KCT8103L_PA_CSD_PIN));
+    pinMode(LORA_KCT8103L_PA_CSD_PIN, INPUT);
+    delay(1);
+
+    if (digitalRead(LORA_KCT8103L_PA_CSD_PIN) == HIGH) {
+        _femType = LoraFemType::KCT8103L;
+        _lnaCanControl = true;
+        pinMode(LORA_KCT8103L_PA_CSD_PIN, OUTPUT);
+        digitalWrite(LORA_KCT8103L_PA_CSD_PIN, HIGH);
+        rtc_gpio_hold_dis(static_cast<gpio_num_t>(LORA_KCT8103L_PA_CTX_PIN));
+        pinMode(LORA_KCT8103L_PA_CTX_PIN, OUTPUT);
+        digitalWrite(LORA_KCT8103L_PA_CTX_PIN, _lnaEnabled ? LOW : HIGH);
+        Serial.printf("[LORA] FEM erkannt: KCT8103L (V4.3, LNA steuerbar, LNA=%s)\n",
+                      _lnaEnabled ? "EIN" : "AUS/Bypass");
+        EventLog::instance().logf("SYS", "info", "FEM erkannt: KCT8103L (V4.3, LNA=%s)",
+                                  _lnaEnabled ? "EIN" : "AUS");
+    } else {
+        _femType = LoraFemType::GC1109;
+        _lnaCanControl = false;
+        pinMode(LORA_GC1109_PA_EN_PIN, OUTPUT);
+        digitalWrite(LORA_GC1109_PA_EN_PIN, HIGH);
+        pinMode(LORA_GC1109_PA_TX_EN_PIN, OUTPUT);
+        digitalWrite(LORA_GC1109_PA_TX_EN_PIN, LOW);
+        Serial.println("[LORA] FEM erkannt: GC1109 (V4.2, LNA fix aktiv)");
+        EventLog::instance().log("SYS", "info", "FEM erkannt: GC1109 (V4.2, LNA fix)");
+    }
+#else
+    _femType = LoraFemType::NONE;
+    _lnaCanControl = false;
+#endif
+}
+
+void LoraHandler::femSetTxMode() {
+#if HAS_LORA_FEM
+    if (_femType == LoraFemType::GC1109) {
+        digitalWrite(LORA_GC1109_PA_EN_PIN, HIGH);
+        digitalWrite(LORA_GC1109_PA_TX_EN_PIN, HIGH);
+    } else if (_femType == LoraFemType::KCT8103L) {
+        digitalWrite(LORA_KCT8103L_PA_CSD_PIN, HIGH);
+        digitalWrite(LORA_KCT8103L_PA_CTX_PIN, HIGH);
+    }
+#endif
+}
+
+void LoraHandler::femSetRxMode() {
+#if HAS_LORA_FEM
+    if (_femType == LoraFemType::GC1109) {
+        digitalWrite(LORA_GC1109_PA_EN_PIN, HIGH);
+        digitalWrite(LORA_GC1109_PA_TX_EN_PIN, LOW);
+    } else if (_femType == LoraFemType::KCT8103L) {
+        digitalWrite(LORA_KCT8103L_PA_CSD_PIN, HIGH);
+        digitalWrite(LORA_KCT8103L_PA_CTX_PIN, _lnaEnabled ? LOW : HIGH);
+    }
+#endif
+}
+
+void LoraHandler::femSetSleepMode() {
+#if HAS_LORA_FEM
+    if (_femType == LoraFemType::GC1109) {
+        digitalWrite(LORA_GC1109_PA_EN_PIN, LOW);
+        digitalWrite(LORA_GC1109_PA_TX_EN_PIN, LOW);
+    } else if (_femType == LoraFemType::KCT8103L) {
+        digitalWrite(LORA_KCT8103L_PA_CSD_PIN, LOW);
+    }
+#endif
+}
+
+void LoraHandler::applyRadioConfig() {
+    _radioConfigDirty = true;
+}
+
+void LoraHandler::applyPendingRadioConfig() {
+    if (!_radioConfigDirty) {
+        return;
+    }
+    _radioConfigDirty = false;
+
+    const auto& cfg = _configManager.getConfig();
+    int8_t newPwr = cfg.loraTxPowerDbm;
+    if (newPwr < LORA_MIN_TX_POWER_DBM) newPwr = LORA_MIN_TX_POWER_DBM;
+    if (newPwr > LORA_MAX_TX_POWER_DBM) newPwr = LORA_MAX_TX_POWER_DBM;
+    const bool newLna = cfg.loraLnaEnabled;
+
+    const bool pwrChanged = (newPwr != _txPowerDbm);
+    const bool lnaChanged = (newLna != _lnaEnabled);
+    _txPowerDbm = newPwr;
+    _lnaEnabled = newLna;
+
+#ifndef MOCK_LORA
+    if (_radioReady && _radio && pwrChanged) {
+        int st = _radio->setOutputPower(_txPowerDbm);
+        if (st == RADIOLIB_ERR_NONE) {
+            Serial.printf("[LORA] TX-Leistung geaendert auf %d dBm.\n", static_cast<int>(_txPowerDbm));
+            EventLog::instance().logf("SYS", "ok", "LoRa TX-Leistung: %d dBm", static_cast<int>(_txPowerDbm));
+        } else {
+            Serial.printf("[LORA] WARNUNG: setOutputPower(%d) fehlgeschlagen, Code: %d\n",
+                          static_cast<int>(_txPowerDbm), st);
+        }
+    }
+#endif
+    if (lnaChanged && _lnaCanControl) {
+        femSetRxMode();
+        Serial.printf("[LORA] FEM LNA umgeschaltet: %s\n", _lnaEnabled ? "EIN" : "AUS/Bypass");
+        EventLog::instance().logf("SYS", "ok", "FEM LNA: %s", _lnaEnabled ? "EIN" : "AUS/Bypass");
+    }
 }
 
 void LoraHandler::sleep() {
     _ledActive = false;
     ledSetPwm(0);
+    femSetSleepMode();
 #ifndef MOCK_LORA
     if (_radioReady && _radio) {
         _radio->sleep(false);
@@ -427,8 +555,9 @@ void LoraHandler::handleTracePacket(const uint8_t* packet, size_t len, float rss
 void LoraHandler::loop() {
     const unsigned long now = millis();
 
-    // 0. Nicht-blockierende Status-LED & Observer-Telemetrie aktualisieren
+    // 0. Nicht-blockierende Status-LED, Radio-Config & Observer-Telemetrie aktualisieren
     ledLoop(now);
+    applyPendingRadioConfig();
     sampleNoiseFloor(now);
     sampleObserverBattery(now);
 
@@ -1449,9 +1578,11 @@ bool LoraHandler::transmitRawPacket(const uint8_t* packet, size_t len) {
         return false;
     }
     _rxInterruptFlag = false;
+    femSetTxMode();
     int txState = _radio->transmit(const_cast<uint8_t*>(packet), len);
 
     // Sofort nach TX wieder in den RX-Modus schalten, um Antworten <1s nicht zu verpassen
+    femSetRxMode();
     _rxInterruptFlag = false;
     int rxState = _radio->startReceive();
     if (rxState != RADIOLIB_ERR_NONE) {

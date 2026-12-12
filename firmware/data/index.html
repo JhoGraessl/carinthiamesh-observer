@@ -810,6 +810,31 @@
           </div>
         </section>
 
+        <section class="panel" id="panel-lora-cfg">
+          <h2>LoRa Funk &amp; Verstaerker (FEM)</h2>
+          <div class="form-grid">
+            <div>
+              <label for="cfg-lora-tx-power">TX-Sendeleistung (SX1262): <span id="cfg-lora-tx-power-val" class="num">22</span> dBm</label>
+              <input type="range" id="cfg-lora-tx-power" min="2" max="22" step="1" value="22" style="width:100%; accent-color:var(--accent);" oninput="document.getElementById('cfg-lora-tx-power-val').textContent=this.value;">
+              <div class="hint" id="cfg-lora-tx-hint" style="margin-top:4px;">SX1262-Ausgangsleistung in dBm (Aenderung wird beim Speichern sofort aktiv).</div>
+            </div>
+            <div id="fem-lna-box" style="display:none; flex-direction:column; justify-content:center; gap:6px;">
+              <div id="fem-lna-toggle-wrap" style="display:none;">
+                <label class="checkbox-row">
+                  <input type="checkbox" id="cfg-lora-lna">
+                  <span>FEM LNA aktivieren (Standard: Aus / Bypass)</span>
+                </label>
+                <div class="hint" style="margin-top:4px;">
+                  Erkannter FEM: <strong class="mono" id="fem-type-label">KCT8103L</strong> (Heltec V4.3). Bypass verhindert Uebersteuerung bei hohem Noise Floor; aktivieren fuer maximale RX-Empfindlichkeit.
+                </div>
+              </div>
+              <div id="fem-lna-fixed-wrap" style="display:none;" class="hint">
+                Erkannter FEM: <strong class="mono" id="fem-type-fixed-label">GC1109</strong> (Heltec V4.2) – LNA ist hardwareseitig fix aktiv (Umschaltung erst ab HW-Revision V4.3 mit KCT8103L verfuegbar).
+              </div>
+            </div>
+          </div>
+        </section>
+
         <section class="panel">
           <h2>WLAN</h2>
           <div class="form-grid">
@@ -1144,7 +1169,10 @@
             : '--';
         document.getElementById('st-lora').textContent =
           (d.lora_ready ? (d.lora_mock ? 'MOCK' : 'SX1262') : 'FEHLER') +
+          (d.lora_tx_power !== undefined ? (' · ' + d.lora_tx_power + ' dBm') : '') +
+          (d.has_fem ? (' · ' + d.fem_type + (d.lna_can_control ? (' LNA:' + (d.lora_lna_enabled ? 'EIN' : 'AUS')) : '')) : '') +
           ' · RX: ' + (d.packets_received || 0);
+        updateRadioFemUi(d);
 
         const battEl = document.getElementById('st-batt');
         if (d.battery_mv && d.battery_mv > 0) {
@@ -1923,6 +1951,45 @@
       triggerSingleFetch(pubkey, btn);
     }
 
+    function updateRadioFemUi(statusData) {
+      if (!statusData) return;
+      const pwrInput = document.getElementById('cfg-lora-tx-power');
+      const pwrHint = document.getElementById('cfg-lora-tx-hint');
+      const femBox = document.getElementById('fem-lna-box');
+      const lnaToggleWrap = document.getElementById('fem-lna-toggle-wrap');
+      const lnaFixedWrap = document.getElementById('fem-lna-fixed-wrap');
+
+      if (pwrInput) {
+        if (statusData.lora_tx_power_min !== undefined) pwrInput.min = String(statusData.lora_tx_power_min);
+        if (statusData.lora_tx_power_max !== undefined) pwrInput.max = String(statusData.lora_tx_power_max);
+      }
+      if (pwrHint) {
+        if (statusData.has_fem) {
+          pwrHint.textContent = 'SX1262-Treiberleistung fuer externen PA (10 dBm ≈ 22 dBm Ausgangsleistung; EU-868-Limit beachten!). Wird beim Speichern sofort live uebernommen.';
+        } else {
+          pwrHint.textContent = 'SX1262-Ausgangsleistung in dBm (Standard: ' + (statusData.lora_tx_power_default || 22) + ' dBm). Wird beim Speichern sofort live uebernommen.';
+        }
+      }
+      if (femBox) {
+        if (statusData.has_fem) {
+          femBox.style.display = 'flex';
+          if (statusData.lna_can_control) {
+            lnaToggleWrap.style.display = 'block';
+            lnaFixedWrap.style.display = 'none';
+            const lbl = document.getElementById('fem-type-label');
+            if (lbl) lbl.textContent = statusData.fem_type || 'KCT8103L';
+          } else {
+            lnaToggleWrap.style.display = 'none';
+            lnaFixedWrap.style.display = 'block';
+            const lbl = document.getElementById('fem-type-fixed-label');
+            if (lbl) lbl.textContent = statusData.fem_type || 'GC1109';
+          }
+        } else {
+          femBox.style.display = 'none';
+        }
+      }
+    }
+
     async function loadConfig() {
       let lastErr = null;
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -1955,6 +2022,11 @@
           const ledBr = (cfg.led_brightness !== undefined) ? cfg.led_brightness : 140;
           document.getElementById('cfg-led-bright').value = ledBr;
           document.getElementById('cfg-led-bright-val').textContent = ledBr;
+          if (cfg.lora_tx_power !== undefined) {
+            document.getElementById('cfg-lora-tx-power').value = cfg.lora_tx_power;
+            document.getElementById('cfg-lora-tx-power-val').textContent = cfg.lora_tx_power;
+          }
+          document.getElementById('cfg-lora-lna').checked = cfg.lora_lna_enabled === true;
           updateOledPreviewControls();
 
           document.getElementById('cfg-wifi-ssid').value = (cfg.wifi && cfg.wifi.ssid) || '';
@@ -2098,6 +2170,8 @@
         led_mode: document.getElementById('cfg-led-mode').value,
         led_enabled: document.getElementById('cfg-led-mode').value !== 'off',
         led_brightness: Math.min(255, Math.max(10, parseInt(document.getElementById('cfg-led-bright').value, 10) || 140)),
+        lora_tx_power: Math.min(22, Math.max(2, parseInt(document.getElementById('cfg-lora-tx-power').value, 10) || 10)),
+        lora_lna_enabled: document.getElementById('cfg-lora-lna').checked,
         status_topic: document.getElementById('cfg-status-topic').value.trim(),
         packets_topic: document.getElementById('cfg-packets-topic').value.trim(),
         health_topic: document.getElementById('cfg-health-topic').value.trim(),

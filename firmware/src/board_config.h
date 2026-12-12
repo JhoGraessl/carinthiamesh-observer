@@ -9,7 +9,7 @@
 //   -DBOARD_LILYGO_T3S3
 
 #ifndef FW_VERSION
-#define FW_VERSION "v1.2.2"
+#define FW_VERSION "v1.3.0"
 #endif
 
 #if !defined(BOARD_XIAO_ESP32S3) && !defined(BOARD_HELTEC_V3) && !defined(BOARD_HELTEC_WSL3) && \
@@ -117,9 +117,16 @@
     #define LORA_BUSY           13
     #define LORA_DIO1           14
     #define LORA_HAS_RF_SW_PIN  0
-    #define LORA_TCXO_VOLTAGE   1.8f
-    #define LORA_PA_POWER_PIN   7
-    #define LORA_PA_EN_PIN      2
+    #define LORA_TCXO_VOLTAGE          1.8f
+    #define HAS_LORA_FEM               1
+    #define LORA_PA_POWER_PIN          7
+    #define LORA_PA_EN_PIN             2
+    #define LORA_GC1109_PA_EN_PIN      2
+    #define LORA_GC1109_PA_TX_EN_PIN   46
+    #define LORA_KCT8103L_PA_CSD_PIN   2
+    #define LORA_KCT8103L_PA_CTX_PIN   5
+    // SX1262-Eingangsleistung fuer PA: 10 dBm -> ca. 22 dBm Ausgangsleistung (wie MeshCore)
+    #define LORA_DEFAULT_TX_POWER_DBM  10
 
     // SSD1306 128x64 I2C OLED (Vext Active LOW)
     #define HAS_DISPLAY         1
@@ -176,6 +183,22 @@
 
 #else
     #error "Unbekanntes Board! Bitte ein gueltiges BOARD_* Flag in platformio.ini setzen."
+#endif
+
+#ifndef HAS_LORA_FEM
+#define HAS_LORA_FEM 0
+#endif
+
+#ifndef LORA_DEFAULT_TX_POWER_DBM
+#define LORA_DEFAULT_TX_POWER_DBM 22
+#endif
+
+#ifndef LORA_MIN_TX_POWER_DBM
+#define LORA_MIN_TX_POWER_DBM 2
+#endif
+
+#ifndef LORA_MAX_TX_POWER_DBM
+#define LORA_MAX_TX_POWER_DBM 22
 #endif
 
 #ifndef FIRMWARE_VERSION

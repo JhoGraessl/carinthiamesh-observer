@@ -152,6 +152,12 @@ enum class HealthTriggerResult {
     NO_TARGETS
 };
 
+enum class LoraFemType {
+    NONE,
+    GC1109,
+    KCT8103L
+};
+
 struct RepeaterTraceState {
     bool inProgress = false;
     bool waitingRetry = false;
@@ -189,6 +195,7 @@ public:
 
     bool begin();
     void sleep();
+    void applyRadioConfig();
     void setMqttCallbacks(MqttPublishFn publishFn, MqttConnectedFn connectedFn);
     void loop();
 
@@ -204,6 +211,12 @@ public:
     const RepeaterCacheEntry* getRepeaterCache(const String& pubkey) const;
 
     bool isReady() const { return _radioReady; }
+    bool hasFem() const { return _femType != LoraFemType::NONE; }
+    LoraFemType getFemType() const { return _femType; }
+    const char* getFemTypeName() const;
+    bool canControlLna() const { return _lnaCanControl; }
+    bool isLnaEnabled() const { return _lnaEnabled; }
+    int8_t getTxPowerDbm() const { return _txPowerDbm; }
     bool isMock() const {
 #ifdef MOCK_LORA
         return true;
@@ -264,6 +277,11 @@ private:
     void ledInit();
     void ledSetPwm(uint8_t level);
     void ledLoop(unsigned long now);
+    void femInit();
+    void femSetTxMode();
+    void femSetRxMode();
+    void femSetSleepMode();
+    void applyPendingRadioConfig();
     void sampleNoiseFloor(unsigned long now);
     void sampleObserverBattery(unsigned long now);
     uint16_t readBatteryAdcAvg(bool ctrlHigh) const;
@@ -299,6 +317,11 @@ private:
     MqttConnectedFn _connectedFn;
 
     bool _radioReady = false;
+    LoraFemType _femType = LoraFemType::NONE;
+    bool _lnaCanControl = false;
+    bool _lnaEnabled = false;
+    int8_t _txPowerDbm = LORA_DEFAULT_TX_POWER_DBM;
+    volatile bool _radioConfigDirty = false;
     uint32_t _packetsReceived = 0;
 
     // Scheduler & State Machine

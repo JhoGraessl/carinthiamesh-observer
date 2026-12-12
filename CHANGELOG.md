@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.3.0 (2026-12-12)
+
+### Heltec V4 FEM-Steuerung, LNA-Toggle & TX-Sendeleistung (dBm)
+- **Automatische FEM-Erkennung am Heltec V4 (wie MeshCore):** Erkennt beim Booten über den internen Pull-Widerstand an GPIO 2 (`CSD`) automatisch **Heltec V4.2 (`GC1109`)** vs. **Heltec V4.3 (`KCT8103L`)**.
+- **LNA-Toggle für kompatible Boards (Standard: Aus / Bypass):** Auf Heltec V4.3 (`KCT8103L`, `CTX = GPIO 5`) lässt sich der RX-LNA live in der Web-UI (*Konfiguration → LoRa Funk & Verstärker*) zwischen **Aus (Bypass)** und **Ein** umschalten. Auf Heltec V4.2 (`GC1109`) wird der erkannte FEM inkl. Hinweis angezeigt, dass die LNA-Umschaltung erst ab HW V4.3 verfügbar ist.
+- **Saubere FEM TX/RX/Sleep-Steuerung:** Schaltet `CPS` (`GPIO 46` bei GC1109) bzw. `CTX` (`GPIO 5` bei KCT8103L) vor/nach jedem LoRa-TX sowie im Deep-Sleep sauber um.
+- **TX-Sendeleistung (dBm) konfigurierbar:** SX1262-Sendeleistung (`2..22 dBm`, Standard `10 dBm` am Heltec V4 ≈ 22 dBm PA-Ausgangsleistung, `22 dBm` auf übrigen Boards) in `config.json` (`lora_tx_power`) und live in der Web-UI einstellbar (wird ohne Neustart übernommen).
+
 ## v1.2.2 (2026-12-12)
 
 ### Verbesserungen – Retries, alternative Rückwege & Trace Path

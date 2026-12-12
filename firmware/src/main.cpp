@@ -560,6 +560,7 @@ void handleSerialCommandLine(const String& rawLine) {
         }
 
         displayManager.applyConfig(configManager.getConfig());
+        loraHandler.applyRadioConfig();
         Serial.println("CM_CFG_OK");
         return;
     }
@@ -652,6 +653,7 @@ void setup() {
     };
     statusProvider.onConfigSaved = []() {
         displayManager.applyConfig(configManager.getConfig());
+        loraHandler.applyRadioConfig();
     };
     webServer.begin(statusProvider);
 
