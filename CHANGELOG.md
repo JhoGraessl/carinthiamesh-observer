@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.2.1 (2026-12-12)
+
+### Bugfixes – Health-Check Sessions & Return-Path ([#7](https://github.com/carinthiamesh/observer-firmware/issues/7), [#8](https://github.com/carinthiamesh/observer-firmware/issues/8))
+- **Repeater-Session-Lebensdauer korrigiert (#7):** MeshCore-Repeater (`ClientACL`, 32 Slots) haben kein fixes zeitbasiertes Session-Timeout – Sessions bleiben bis zum Repeater-Reboot bzw. Slot-Verdrängung aktiv. Der Observer prüft jetzt auf **24 h Inaktivität** (`last_activity_ms` statt 6 h ab Login), sodass aktive Sessions dauerhaft erhalten bleiben.
+- **Kein unnötiger Neu-Login / weniger LoRa-Airtime (#7):** Request-Retries auf max. **3** begrenzt (`HEALTH_MAX_ATTEMPTS = 3`). Ein Fallback-Neu-Login (max. **2** Versuche) erfolgt nur noch, wenn `Status` mit einer gecachten Session scheitert – niemals nach einem frischen Login und niemals bei `Telemetry`- oder `Owner-Info`-Timeouts.
+- **Return-Path (`PAYLOAD_TYPE_PATH`, `0x08`) zuverlässiger & Auto-Re-Sync (#8):** Pre-TX-Wartezeit nach `Login OK` von 350 ms auf **1500 ms** erhöht (vermeidet Kollisionen mit abklingenden Login-Flood-Echos). Falls ein Repeater dennoch per `FLOOD` statt `DIRECT` antwortet, erkennt der Observer das automatisch und synchronisiert `PAYLOAD_TYPE_PATH` sofort nach, sodass Folgeantworten per `DIRECT` zurückkommen.
+
 ## v1.2.0 (2026-12-12)
 
 ### Repeater Ping / Trace Path (`PAYLOAD_TYPE_TRACE`, `0x09`)

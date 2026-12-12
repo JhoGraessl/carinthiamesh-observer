@@ -18,7 +18,15 @@
 #endif
 
 #ifndef HEALTH_MAX_ATTEMPTS
-#define HEALTH_MAX_ATTEMPTS 5
+#define HEALTH_MAX_ATTEMPTS 3
+#endif
+
+#ifndef HEALTH_LOGIN_MAX_ATTEMPTS
+#define HEALTH_LOGIN_MAX_ATTEMPTS 3
+#endif
+
+#ifndef HEALTH_RELOGIN_MAX_ATTEMPTS
+#define HEALTH_RELOGIN_MAX_ATTEMPTS 2
 #endif
 
 #ifndef HEALTH_REQ_RETRIES_BEFORE_RELOGIN
@@ -26,7 +34,7 @@
 #endif
 
 #ifndef REPEATER_SESSION_TIMEOUT_MS
-#define REPEATER_SESSION_TIMEOUT_MS 21600000UL  // 6 Stunden
+#define REPEATER_SESSION_TIMEOUT_MS 86400000UL  // 24 Stunden Inaktivitaet (MeshCore-Repeater kennen kein fixes Zeit-Timeout)
 #endif
 
 #ifndef HEALTH_REQ_TIMEOUT_MIN_MS
@@ -316,8 +324,11 @@ private:
     uint32_t _pendingTag = 0;
     uint8_t _pendingReqType = 0;
     uint8_t _loginAttempt = 1;
+    uint8_t _loginMaxAttempts = HEALTH_LOGIN_MAX_ATTEMPTS;
     uint8_t _reqAttempt = 1;
     bool _reloginAttemptedForReq = false;
+    bool _usedCachedSession = false;
+    bool _returnPathResyncedInRun = false;
     unsigned long _stateEnteredMs = 0;
     unsigned long _reqSentMs = 0;
     uint32_t _activeReqTimeoutMs = HEALTH_REQ_TIMEOUT_UNKNOWN_PATH_MS;
