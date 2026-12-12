@@ -1,0 +1,64 @@
+{
+  "boards": [
+    {
+      "id": "heltec_v3",
+      "name": "Heltec WiFi LoRa 32 V3",
+      "chip": "ESP32-S3",
+      "manufacturer": "Heltec",
+      "features": "OLED · Status-LED · ADC",
+      "assetPattern": "heltec_v3",
+      "flashSize": "8MB",
+      "tested": true,
+      "otaTested": false,
+      "offset": 0
+    },
+    {
+      "id": "heltec_v4",
+      "name": "Heltec WiFi LoRa 32 V4",
+      "chip": "ESP32-S3",
+      "manufacturer": "Heltec",
+      "features": "OLED · PA/FEM · ADC",
+      "assetPattern": "heltec_v4",
+      "flashSize": "8MB",
+      "tested": true,
+      "otaTested": true,
+      "offset": 0
+    },
+    {
+      "id": "heltec_wsl3",
+      "name": "Heltec Wireless Stick Lite V3",
+      "chip": "ESP32-S3",
+      "manufacturer": "Heltec",
+      "features": "Headless · Status-LED · ADC",
+      "assetPattern": "heltec_wsl3",
+      "flashSize": "8MB",
+      "tested": false,
+      "otaTested": false,
+      "offset": 0
+    },
+    {
+      "id": "lilygo_t3s3",
+      "name": "LilyGO T3-S3 (SX1262)",
+      "chip": "ESP32-S3",
+      "manufacturer": "LilyGO",
+      "features": "OLED · USB-CDC · ADC",
+      "assetPattern": "lilygo_t3s3",
+      "flashSize": "4MB",
+      "tested": false,
+      "otaTested": false,
+      "offset": 0
+    },
+    {
+      "id": "xiao_esp32s3",
+      "name": "Seeed XIAO ESP32-S3",
+      "chip": "ESP32-S3",
+      "manufacturer": "Seeed",
+      "features": "Headless · Status-LED · USB-CDC",
+      "assetPattern": "xiao_esp32s3",
+      "flashSize": "8MB",
+      "tested": false,
+      "otaTested": false,
+      "offset": 0
+    }
+  ]
+}
