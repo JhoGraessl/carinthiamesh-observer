@@ -18,19 +18,27 @@
 #endif
 
 #ifndef HEALTH_MAX_ATTEMPTS
-#define HEALTH_MAX_ATTEMPTS 3
+#define HEALTH_MAX_ATTEMPTS 5
 #endif
 
 #ifndef HEALTH_LOGIN_MAX_ATTEMPTS
-#define HEALTH_LOGIN_MAX_ATTEMPTS 3
+#define HEALTH_LOGIN_MAX_ATTEMPTS 5
 #endif
 
 #ifndef HEALTH_RELOGIN_MAX_ATTEMPTS
 #define HEALTH_RELOGIN_MAX_ATTEMPTS 2
 #endif
 
+#ifndef TRACE_MAX_ATTEMPTS
+#define TRACE_MAX_ATTEMPTS 3
+#endif
+
+#ifndef TRACE_RETRY_DELAY_MS
+#define TRACE_RETRY_DELAY_MS 4000UL
+#endif
+
 #ifndef HEALTH_REQ_RETRIES_BEFORE_RELOGIN
-#define HEALTH_REQ_RETRIES_BEFORE_RELOGIN 3
+#define HEALTH_REQ_RETRIES_BEFORE_RELOGIN 5
 #endif
 
 #ifndef REPEATER_SESSION_TIMEOUT_MS
@@ -58,7 +66,7 @@
 #endif
 
 #ifndef HEALTH_RETRY_DELAY_MS
-#define HEALTH_RETRY_DELAY_MS 3000UL
+#define HEALTH_RETRY_DELAY_MS 6000UL
 #endif
 
 #ifndef OWNER_INFO_INTERVAL_S
@@ -146,14 +154,19 @@ enum class HealthTriggerResult {
 
 struct RepeaterTraceState {
     bool inProgress = false;
+    bool waitingRetry = false;
     bool completed = false;
     bool success = false;
     String error;
     String repeaterName;
     String repeaterPubkey;
     std::vector<String> plannedHops;
+    std::vector<uint32_t> sentTags;
     uint32_t tag = 0;
+    uint8_t attempt = 1;
+    uint8_t maxAttempts = TRACE_MAX_ATTEMPTS;
     unsigned long startedMs = 0;
+    unsigned long retryAtMs = 0;
     uint32_t timeoutMs = 0;
     uint32_t rttMs = 0;
     time_t timestamp = 0;
@@ -184,7 +197,7 @@ public:
     HealthTriggerResult triggerSingleRepeaterCheck(const String& pubkey);
     HealthTriggerResult triggerTracePath(const String& pubkey);
     const RepeaterTraceState& getTraceState() const { return _traceState; }
-    bool isTraceInProgress() const { return _traceState.inProgress || _tracePending; }
+    bool isTraceInProgress() const { return _traceState.inProgress || _traceState.waitingRetry || _tracePending; }
     void publishHeartbeatNow();
     void ledPulse(uint16_t durationMs);
 
@@ -322,6 +335,7 @@ private:
     std::vector<String> _activeReturnPath;
 
     uint32_t _pendingTag = 0;
+    std::vector<uint32_t> _pendingReqTags;
     uint8_t _pendingReqType = 0;
     uint8_t _loginAttempt = 1;
     uint8_t _loginMaxAttempts = HEALTH_LOGIN_MAX_ATTEMPTS;
@@ -336,8 +350,8 @@ private:
     std::map<String, RepeaterCacheEntry> _repeaterCache;
     RepeaterTraceState _traceState;
     volatile bool _tracePending = false;
-    uint8_t _tracePendingPacket[MeshCoreProto::MAX_PACKET_SIZE] = {};
-    size_t _tracePendingPacketLen = 0;
+    uint8_t _traceRawHopBytes[64] = {};
+    size_t _traceRawHopLen = 0;
 
     unsigned long _lastHeartbeatMs = 0;
     bool _initialHeartbeatSent = false;

@@ -128,7 +128,7 @@ void LoraHandler::triggerHealthCheckNow() {
 }
 
 HealthTriggerResult LoraHandler::triggerAllRepeatersCheck(bool manual) {
-    if (_checkInProgress || _traceState.inProgress || _tracePending) {
+    if (_checkInProgress || isTraceInProgress()) {
         return HealthTriggerResult::ALREADY_BUSY;
     }
 
@@ -196,7 +196,7 @@ size_t LoraHandler::getOnlineRepeaterCount() const {
 }
 
 HealthTriggerResult LoraHandler::triggerSingleRepeaterCheck(const String& pubkey) {
-    if (_checkInProgress || _traceState.inProgress || _tracePending) {
+    if (_checkInProgress || isTraceInProgress()) {
         return HealthTriggerResult::ALREADY_BUSY;
     }
 
@@ -235,7 +235,7 @@ HealthTriggerResult LoraHandler::triggerSingleRepeaterCheck(const String& pubkey
 }
 
 HealthTriggerResult LoraHandler::triggerTracePath(const String& pubkey) {
-    if (_checkInProgress || _traceState.inProgress || _tracePending) {
+    if (_checkInProgress || isTraceInProgress()) {
         return HealthTriggerResult::ALREADY_BUSY;
     }
 
@@ -274,22 +274,11 @@ HealthTriggerResult LoraHandler::triggerTracePath(const String& pubkey) {
         roundTripHops.push_back(hop);
     }
 
-    uint8_t rawHopBytes[64];
-    const size_t rawHopLen = encodePathToBytes(roundTripHops, rawHopBytes, sizeof(rawHopBytes));
+    const size_t rawHopLen = encodePathToBytes(roundTripHops, _traceRawHopBytes, sizeof(_traceRawHopBytes));
     if (rawHopLen == 0) {
         return HealthTriggerResult::NOT_FOUND;
     }
-
-    uint32_t tag = static_cast<uint32_t>(esp_random());
-    if (tag == 0) tag = 0x54524143UL;
-    const uint32_t authCode = 0;
-
-    const size_t packetLen = MeshCoreProto::buildTracePacket(
-        _tracePendingPacket, sizeof(_tracePendingPacket), tag, authCode, rawHopBytes, rawHopLen, 1);
-    if (packetLen == 0) {
-        return HealthTriggerResult::NOT_FOUND;
-    }
-    _tracePendingPacketLen = packetLen;
+    _traceRawHopLen = rawHopLen;
 
     const uint8_t hopCount = static_cast<uint8_t>(roundTripHops.size());
     const uint32_t timeoutMs = calcRepeaterTimeoutMs(hopCount, 0);
@@ -297,12 +286,14 @@ HealthTriggerResult LoraHandler::triggerTracePath(const String& pubkey) {
     // State sauber vorbereiten, eigentliches TX erfolgt thread-sicher in LoraHandler::loop() (Core 1)
     _traceState = RepeaterTraceState{};
     _traceState.inProgress = false;
+    _traceState.waitingRetry = false;
     _traceState.completed = false;
     _traceState.success = false;
     _traceState.repeaterName = found->name;
     _traceState.repeaterPubkey = targetKey;
     _traceState.plannedHops = roundTripHops;
-    _traceState.tag = tag;
+    _traceState.attempt = 1;
+    _traceState.maxAttempts = TRACE_MAX_ATTEMPTS;
     _traceState.timeoutMs = timeoutMs;
     _traceState.startedMs = millis();
     _traceState.timestamp = time(nullptr);
@@ -317,26 +308,47 @@ void LoraHandler::processPendingTrace(unsigned long now) {
     }
     _tracePending = false;
 
+    uint32_t tag = static_cast<uint32_t>(esp_random());
+    if (tag == 0) tag = 0x54524143UL + _traceState.attempt;
+    _traceState.tag = tag;
+    _traceState.sentTags.push_back(tag);
+
+    uint8_t packet[MeshCoreProto::MAX_PACKET_SIZE];
+    const size_t packetLen = MeshCoreProto::buildTracePacket(
+        packet, sizeof(packet), tag, 0, _traceRawHopBytes, _traceRawHopLen, 1);
+    if (packetLen == 0) {
+        _traceState.inProgress = false;
+        _traceState.waitingRetry = false;
+        _traceState.completed = true;
+        _traceState.success = false;
+        _traceState.error = "Trace-Paketbau fehlgeschlagen";
+        return;
+    }
+
     const String pathStr = formatPath(_traceState.plannedHops);
-    Serial.printf("[TRACE] %s: Trace Path gesendet (%s, Hops=%u, Timeout=%ums, tag=0x%08lX)\n",
+    Serial.printf("[TRACE] %s: Trace Path gesendet (Versuch %u/%u, %s, Hops=%u, Timeout=%ums, tag=0x%08lX)\n",
                   _traceState.repeaterName.c_str(),
+                  static_cast<unsigned>(_traceState.attempt),
+                  static_cast<unsigned>(_traceState.maxAttempts),
                   pathStr.c_str(),
                   static_cast<unsigned>(_traceState.plannedHops.size()),
                   static_cast<unsigned>(_traceState.timeoutMs),
-                  static_cast<unsigned long>(_traceState.tag));
-    EventLog::instance().logf("HEALTH", "info", "Trace %s gesendet (%s, Timeout %ums)",
+                  static_cast<unsigned long>(tag));
+    EventLog::instance().logf("HEALTH", "info", "Trace %s gesendet (Versuch %u/%u, %s)",
                               _traceState.repeaterName.c_str(),
-                              pathStr.c_str(),
-                              static_cast<unsigned>(_traceState.timeoutMs));
+                              static_cast<unsigned>(_traceState.attempt),
+                              static_cast<unsigned>(_traceState.maxAttempts),
+                              pathStr.c_str());
 
 #ifdef MOCK_LORA
     _traceState.startedMs = now;
     _traceState.inProgress = false;
+    _traceState.waitingRetry = false;
     _traceState.completed = true;
     _traceState.success = true;
     _traceState.rttMs = 380;
     _traceState.result.valid = true;
-    _traceState.result.tag = _traceState.tag;
+    _traceState.result.tag = tag;
     _traceState.result.hashSize = 2;
     _traceState.result.hops = _traceState.plannedHops;
     for (size_t i = 0; i < _traceState.plannedHops.size(); ++i) {
@@ -345,8 +357,9 @@ void LoraHandler::processPendingTrace(unsigned long now) {
     _traceState.result.returnSnr = 8.25f;
     _traceState.result.returnRssi = -81.0f;
 #else
-    if (!transmitRawPacket(_tracePendingPacket, _tracePendingPacketLen)) {
+    if (!transmitRawPacket(packet, packetLen)) {
         _traceState.inProgress = false;
+        _traceState.waitingRetry = false;
         _traceState.completed = true;
         _traceState.success = false;
         _traceState.error = "LoRa TX fehlgeschlagen";
@@ -355,21 +368,30 @@ void LoraHandler::processPendingTrace(unsigned long now) {
     }
     _traceState.startedMs = millis();
     _traceState.inProgress = true;
+    _traceState.waitingRetry = false;
 #endif
 }
 
 void LoraHandler::handleTracePacket(const uint8_t* packet, size_t len, float rssi, float snr) {
-    if (!_traceState.inProgress) {
+    if (!_traceState.inProgress && !_traceState.waitingRetry) {
         return;
     }
 
     MeshCoreProto::TraceResultData parsed;
-    if (!MeshCoreProto::parseTracePacket(packet, len, _traceState.tag, rssi, snr, parsed)) {
+    bool matched = false;
+    for (auto it = _traceState.sentTags.rbegin(); it != _traceState.sentTags.rend(); ++it) {
+        if (MeshCoreProto::parseTracePacket(packet, len, *it, rssi, snr, parsed)) {
+            matched = true;
+            break;
+        }
+    }
+    if (!matched) {
         return;
     }
 
     const unsigned long now = millis();
     _traceState.inProgress = false;
+    _traceState.waitingRetry = false;
     _traceState.completed = true;
     _traceState.success = true;
     _traceState.rttMs = static_cast<uint32_t>(now - _traceState.startedMs);
@@ -426,7 +448,7 @@ void LoraHandler::loop() {
     }
 
     // 3. Periodischen Repeater-Health-Check anstossen
-    if (!_checkInProgress && !_traceState.inProgress && !_tracePending &&
+    if (!_checkInProgress && !isTraceInProgress() &&
         (now - _lastHealthCheckStartMs >= HEALTH_CHECK_INTERVAL_MS)) {
         triggerHealthCheckNow();
     }
@@ -436,22 +458,49 @@ void LoraHandler::loop() {
         processHealthStateMachine(now);
     }
 
-    // 5. Pending Trace Path senden & Timeout pruefen (thread-sicher auf Core 1)
+    // 5. Pending Trace Path senden, Retry-Backoff & Timeout pruefen (thread-sicher auf Core 1)
     if (_tracePending) {
         processPendingTrace(now);
+    } else if (_traceState.waitingRetry) {
+        if (static_cast<long>(millis() - _traceState.retryAtMs) >= 0) {
+            _traceState.waitingRetry = false;
+            _traceState.attempt++;
+            _tracePending = true;
+        }
     } else if (_traceState.inProgress && (millis() - _traceState.startedMs >= _traceState.timeoutMs)) {
-        _traceState.inProgress = false;
-        _traceState.completed = true;
-        _traceState.success = false;
-        _traceState.error = "Timeout (keine Antwort ueber diesen Pfad)";
-        _traceState.timestamp = time(nullptr);
-        Serial.printf("[TRACE] %s: Trace Timeout nach %ums (%s)\n",
-                      _traceState.repeaterName.c_str(),
-                      static_cast<unsigned>(_traceState.timeoutMs),
-                      formatPath(_traceState.plannedHops).c_str());
-        EventLog::instance().logf("HEALTH", "warn", "Trace %s Timeout (%ums)",
-                                  _traceState.repeaterName.c_str(),
-                                  static_cast<unsigned>(_traceState.timeoutMs));
+        if (_traceState.attempt < _traceState.maxAttempts) {
+            Serial.printf("[TRACE] %s: Trace Timeout nach %ums (Versuch %u/%u) -> Retry in %lus\n",
+                          _traceState.repeaterName.c_str(),
+                          static_cast<unsigned>(_traceState.timeoutMs),
+                          static_cast<unsigned>(_traceState.attempt),
+                          static_cast<unsigned>(_traceState.maxAttempts),
+                          TRACE_RETRY_DELAY_MS / 1000UL);
+            EventLog::instance().logf("HEALTH", "warn", "Trace %s Timeout (Versuch %u/%u) -> Retry in %lus",
+                                      _traceState.repeaterName.c_str(),
+                                      static_cast<unsigned>(_traceState.attempt),
+                                      static_cast<unsigned>(_traceState.maxAttempts),
+                                      TRACE_RETRY_DELAY_MS / 1000UL);
+            _traceState.inProgress = false;
+            _traceState.waitingRetry = true;
+            _traceState.retryAtMs = millis() + TRACE_RETRY_DELAY_MS;
+        } else {
+            _traceState.inProgress = false;
+            _traceState.waitingRetry = false;
+            _traceState.completed = true;
+            _traceState.success = false;
+            _traceState.error = "Timeout (keine Antwort nach " + String(_traceState.maxAttempts) + "/" +
+                                String(_traceState.maxAttempts) + " Versuchen)";
+            _traceState.timestamp = time(nullptr);
+            Serial.printf("[TRACE] %s: Trace fehlgeschlagen nach %u/%u Versuchen (%s)\n",
+                          _traceState.repeaterName.c_str(),
+                          static_cast<unsigned>(_traceState.maxAttempts),
+                          static_cast<unsigned>(_traceState.maxAttempts),
+                          formatPath(_traceState.plannedHops).c_str());
+            EventLog::instance().logf("HEALTH", "warn", "Trace %s Timeout (%u/%u)",
+                                      _traceState.repeaterName.c_str(),
+                                      static_cast<unsigned>(_traceState.maxAttempts),
+                                      static_cast<unsigned>(_traceState.maxAttempts));
+        }
     }
 }
 
@@ -505,8 +554,8 @@ void LoraHandler::processIncomingPackets() {
             handleHealthResponsePacket(buffer, len, rssi, snr);
         }
 
-        // 4. Falls ein Trace Path aktiv ist, PAYLOAD_TYPE_TRACE pruefen
-        if (_traceState.inProgress) {
+        // 4. Falls ein Trace Path aktiv ist (auch waehrend Retry-Pause), PAYLOAD_TYPE_TRACE pruefen
+        if (_traceState.inProgress || _traceState.waitingRetry) {
             handleTracePacket(buffer, len, rssi, snr);
         }
     } else if (state != RADIOLIB_ERR_CRC_MISMATCH) {
@@ -585,17 +634,27 @@ void LoraHandler::handleHealthResponsePacket(const uint8_t* packet, size_t len, 
 
     uint8_t body[200];
     bool macOk = false;
-    size_t bodyLen = MeshCoreProto::parseResponsePacket(
-        packet,
-        len,
-        _ownPubBytes,
-        _remotePubBytes,
-        _sharedSecret,
-        _pendingTag,
-        body,
-        sizeof(body),
-        &macOk
-    );
+    size_t bodyLen = 0;
+    // Alle Tags der aktuellen Request-Retries pruefen, damit verspaetete Antworten ueber andere Wege / FLOOD akzeptiert werden
+    for (auto it = _pendingReqTags.rbegin(); it != _pendingReqTags.rend(); ++it) {
+        bool tryMac = false;
+        size_t tryLen = MeshCoreProto::parseResponsePacket(
+            packet,
+            len,
+            _ownPubBytes,
+            _remotePubBytes,
+            _sharedSecret,
+            *it,
+            body,
+            sizeof(body),
+            &tryMac
+        );
+        if (tryMac) macOk = true;
+        if (tryLen > 0) {
+            bodyLen = tryLen;
+            break;
+        }
+    }
 
     Serial.printf("[HEALTH][RESP] REQ-Check: route=%s len=%uB dest=0x%02X(exp 0x%02X) src=0x%02X(exp 0x%02X) mac=%s body=%uB\n",
                   MeshCoreProto::routeTypeName(info.routeType),
@@ -1311,7 +1370,11 @@ bool LoraHandler::sendMeshCoreRequest(uint8_t reqType, const uint8_t* extraData,
     if (tag <= _pendingTag) {
         tag = _pendingTag + 1;
     }
+    if (_reqAttempt == 1 || _pendingReqType != reqType) {
+        _pendingReqTags.clear();
+    }
     _pendingTag = tag;
+    _pendingReqTags.push_back(tag);
     _pendingReqType = reqType;
 
     uint8_t packet[MeshCoreProto::MAX_PACKET_SIZE];

@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.2.2 (2026-12-12)
+
+### Verbesserungen – Retries, alternative Rückwege & Trace Path
+- **Multi-Tag-Matching für alternative/verspätete Rückwege:** Bei Health-Check-Retries werden alle Tags der laufenden Abfrage akzeptiert (`_pendingReqTags`), sodass verspätete Antworten über `FLOOD` oder alternative Rückwege nicht mehr mit `Tag-Mismatch` verworfen werden.
+- **Health-Check-Retries wieder auf 5 mit 6 s Abstand:** `HEALTH_MAX_ATTEMPTS = 5`, `HEALTH_LOGIN_MAX_ATTEMPTS = 5`, `HEALTH_RETRY_DELAY_MS = 6000 ms` (mehr Luft für Kanal & Repeater). Fallback-Relogin bei gecachter Session bleibt sauber auf max. 2 Versuche begrenzt.
+- **Trace Path Retries (3 Versuche, 4 s Abstand):** `PAYLOAD_TYPE_TRACE` wiederholt bei Timeout automatisch bis zu 3× mit neuem Tag (akzeptiert auch verspätete Antworten vorheriger Versuche) und zeigt den aktuellen Versuch (`Versuch X/3`) live in der Web-UI und über `/api/repeater/trace`.
+
 ## v1.2.1 (2026-12-12)
 
 ### Bugfixes – Health-Check Sessions & Return-Path ([#7](https://github.com/carinthiamesh/observer-firmware/issues/7), [#8](https://github.com/carinthiamesh/observer-firmware/issues/8))

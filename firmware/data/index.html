@@ -1317,7 +1317,8 @@
       if (!tr) return '';
       if (tr.in_progress) {
         const hops = Array.isArray(tr.planned_hops) ? tr.planned_hops.join(' → ') : '';
-        return `<div style="grid-column:1 / -1;"><div class="detail-k">Trace Path (Ping)</div><div class="detail-v mono c-warn">Trace laeuft (${escapeHtml(hops)})...</div></div>`;
+        const att = (tr.attempt && tr.max_attempts) ? `Versuch ${tr.attempt}/${tr.max_attempts}, ` : '';
+        return `<div style="grid-column:1 / -1;"><div class="detail-k">Trace Path (Ping)</div><div class="detail-v mono c-warn">Trace laeuft (${escapeHtml(att + hops)})...</div></div>`;
       }
       if (tr.success) {
         return `<div style="grid-column:1 / -1;"><div class="detail-k">Trace Path (Ping · ${tr.rtt_ms} ms)</div><div class="detail-v mono c-ok">${escapeHtml(formatTraceChain(tr))}</div></div>`;

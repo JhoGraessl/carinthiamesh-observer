@@ -504,6 +504,8 @@ void ObserverWebServer::handleGetRepeaterTrace(AsyncWebServerRequest* request) {
     doc["repeater_pubkey"] = ts.repeaterPubkey;
     doc["rtt_ms"] = ts.rttMs;
     doc["timeout_ms"] = ts.timeoutMs;
+    doc["attempt"] = ts.attempt;
+    doc["max_attempts"] = ts.maxAttempts;
     doc["timestamp"] = static_cast<int64_t>(ts.timestamp);
 
     JsonArray planned = doc["planned_hops"].to<JsonArray>();
