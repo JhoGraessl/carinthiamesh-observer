@@ -17,6 +17,7 @@ constexpr uint8_t PAYLOAD_TYPE_REQ = 0x00;
 constexpr uint8_t PAYLOAD_TYPE_RESPONSE = 0x01;
 constexpr uint8_t PAYLOAD_TYPE_ANON_REQ = 0x07;
 constexpr uint8_t PAYLOAD_TYPE_PATH = 0x08;
+constexpr uint8_t PAYLOAD_TYPE_TRACE = 0x09;
 constexpr uint8_t PAYLOAD_VER_1 = 0x00;
 
 constexpr uint8_t RESP_SERVER_LOGIN_OK = 0x00;
@@ -173,5 +174,34 @@ void decodeCayenneLpp(const uint8_t* data, size_t len, JsonObject target);
 
 // Extrahiert einen druckbaren Owner-Info-Textstring aus der Antwort
 String parseOwnerInfo(const uint8_t* body, size_t len);
+
+struct TraceResultData {
+    bool valid = false;
+    uint32_t tag = 0;
+    uint32_t authCode = 0;
+    uint8_t flags = 0;
+    uint8_t hashSize = 2;
+    std::vector<String> hops;
+    std::vector<float> hopSnrs;
+    float returnSnr = 0.0f;
+    float returnRssi = 0.0f;
+};
+
+// Baut ein ROUTE_TYPE_DIRECT + PAYLOAD_TYPE_TRACE (0x09) Paket (Standard: pathSz=1 -> 2-Byte-Hops)
+size_t buildTracePacket(uint8_t* outPacket,
+                        size_t maxPacketLen,
+                        uint32_t tag,
+                        uint32_t authCode,
+                        const uint8_t* rawHopHashes,
+                        size_t rawHopBytes,
+                        uint8_t pathSz = 1);
+
+// Prueft ein eingehendes PAYLOAD_TYPE_TRACE (0x09) Paket auf unseren erwarteten Tag und abgeschlossenen Pfad
+bool parseTracePacket(const uint8_t* packet,
+                      size_t packetLen,
+                      uint32_t expectedTag,
+                      float rxRssi,
+                      float rxSnr,
+                      TraceResultData& out);
 
 }  // namespace MeshCoreProto

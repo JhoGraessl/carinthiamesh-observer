@@ -1015,6 +1015,9 @@
     let logPaused = false;
     let currentWifiMode = '';
     const expandedRepeaters = new Set();
+    const lastTraceByPubkey = {};
+    let activeTracePubkey = null;
+    let tracePollTimer = null;
 
     function openWelcomeModal() {
       const m = document.getElementById('welcome-modal');
@@ -1167,7 +1170,7 @@
           ' · Aktiv: ' + (d.repeaters_enabled || 0) + '/' + (d.repeaters_total || 0) +
           (d.check_in_progress ? ' · Abfrage laeuft...' : '');
 
-        renderStatusRepeaters(d.repeaters || [], d.check_in_progress);
+        renderStatusRepeaters(d.repeaters || [], Boolean(d.check_in_progress || d.trace_in_progress));
       } catch (err) {
         showBanner('Status konnte nicht geladen werden: ' + err.message, 'error');
       }
@@ -1263,7 +1266,10 @@
             <td class="num">${nf}</td>
             <td class="num">${sig}</td>
             <td onclick="event.stopPropagation()">
-              <button class="btn btn-sm btn-secondary" ${busy ? 'disabled' : ''} onclick="triggerSingleFetch('${escapeHtml(r.pubkey)}', this)">Fetch</button>
+              <div style="display:flex; gap:6px; flex-wrap:nowrap;">
+                <button class="btn btn-sm btn-secondary" ${busy ? 'disabled' : ''} onclick="triggerSingleFetch('${escapeHtml(r.pubkey)}', this)">Fetch</button>
+                <button class="btn btn-sm btn-secondary" ${busy ? 'disabled' : ''} onclick="triggerSingleTrace('${escapeHtml(r.pubkey)}', this)" title="Repeater per MeshCore Trace Path anpingen (ohne Login)">${activeTracePubkey === r.pubkey ? 'Trace...' : 'Trace'}</button>
+              </div>
             </td>
           </tr>
           <tr class="rep-detail" id="detail-${escapeHtml(r.pubkey)}" style="display:${isOpen ? 'table-row' : 'none'};">
@@ -1281,11 +1287,101 @@
                 ${telEntries}
                 ${tel.raw_hex ? `<div><div class="detail-k">Telemetry Raw Hex</div><div class="detail-v mono" style="font-size:11px;">${escapeHtml(tel.raw_hex)}</div></div>` : ''}
                 ${r.owner_info ? `<div style="grid-column:1 / -1;"><div class="detail-k">Owner Info</div><div class="detail-v">${escapeHtml(r.owner_info)}</div></div>` : ''}
+                ${renderTraceDetailBlock(r.pubkey)}
               </div>
             </td>
           </tr>
         `;
       }).join('');
+    }
+
+    function formatTraceChain(tr) {
+      if (!tr || !tr.success || !Array.isArray(tr.hops)) return '';
+      const parts = tr.hops.map(h => {
+        const snrStr = (h.snr !== undefined && h.snr !== null)
+          ? ((h.snr >= 0 ? '+' : '') + Number(h.snr).toFixed(1) + ' dB')
+          : '--';
+        return `${h.hash} (${snrStr})`;
+      });
+      const retSnr = (tr.return_snr !== undefined && tr.return_snr !== null)
+        ? ((tr.return_snr >= 0 ? '+' : '') + Number(tr.return_snr).toFixed(1) + ' dB')
+        : '--';
+      const retRssi = (tr.return_rssi !== undefined && tr.return_rssi !== null)
+        ? (Number(tr.return_rssi).toFixed(0) + ' dBm')
+        : '--';
+      return 'Obs → ' + parts.join(' → ') + ` → Obs (${retSnr} / ${retRssi})`;
+    }
+
+    function renderTraceDetailBlock(pubkey) {
+      const tr = lastTraceByPubkey[pubkey];
+      if (!tr) return '';
+      if (tr.in_progress) {
+        const hops = Array.isArray(tr.planned_hops) ? tr.planned_hops.join(' → ') : '';
+        return `<div style="grid-column:1 / -1;"><div class="detail-k">Trace Path (Ping)</div><div class="detail-v mono c-warn">Trace laeuft (${escapeHtml(hops)})...</div></div>`;
+      }
+      if (tr.success) {
+        return `<div style="grid-column:1 / -1;"><div class="detail-k">Trace Path (Ping · ${tr.rtt_ms} ms)</div><div class="detail-v mono c-ok">${escapeHtml(formatTraceChain(tr))}</div></div>`;
+      }
+      return `<div style="grid-column:1 / -1;"><div class="detail-k">Trace Path (Ping)</div><div class="detail-v c-err">${escapeHtml(tr.error || 'Timeout — Repeater ueber diesen Pfad nicht erreichbar')}</div></div>`;
+    }
+
+    async function pollTraceStatus(pubkey) {
+      try {
+        const res = await fetch('/api/repeater/trace');
+        if (!res.ok) return;
+        const tr = await res.json();
+        if (tr.repeater_pubkey) {
+          lastTraceByPubkey[tr.repeater_pubkey] = tr;
+        }
+        if (tr.in_progress) {
+          tracePollTimer = setTimeout(() => pollTraceStatus(pubkey), 450);
+          return;
+        }
+        activeTracePubkey = null;
+        if (tr.success) {
+          showBanner(`Trace OK (${tr.repeater_name}, ${tr.rtt_ms} ms): ${formatTraceChain(tr)}`, 'ok');
+        } else if (tr.completed) {
+          showBanner(`Trace fehlgeschlagen (${tr.repeater_name}): ${tr.error || 'Timeout'}`, 'error');
+        }
+        loadStatus();
+      } catch (_) {
+        activeTracePubkey = null;
+      }
+    }
+
+    async function triggerSingleTrace(pubkey, btn) {
+      if (!pubkey) {
+        showBanner('Kein gueltiger Public Key vorhanden.', 'error');
+        return;
+      }
+      if (tracePollTimer) {
+        clearTimeout(tracePollTimer);
+        tracePollTimer = null;
+      }
+      const origText = btn ? btn.textContent : 'Trace';
+      if (btn) { btn.disabled = true; btn.textContent = 'Trace...'; }
+      try {
+        const res = await fetch('/api/repeater/trace?pubkey=' + encodeURIComponent(pubkey), { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || ('HTTP ' + res.status));
+        activeTracePubkey = pubkey;
+        lastTraceByPubkey[pubkey] = {
+          in_progress: true,
+          completed: false,
+          success: false,
+          repeater_name: data.repeater_name || '',
+          repeater_pubkey: pubkey,
+          planned_hops: data.planned_hops || []
+        };
+        expandedRepeaters.add(pubkey);
+        showBanner(data.message || 'Trace Path gesendet...', 'ok');
+        loadStatus();
+        tracePollTimer = setTimeout(() => pollTraceStatus(pubkey), 500);
+      } catch (err) {
+        activeTracePubkey = null;
+        showBanner('Trace fehlgeschlagen: ' + err.message, 'error');
+        if (btn) { btn.disabled = false; btn.textContent = origText; }
+      }
     }
 
     async function triggerSingleFetch(pubkey, btn) {

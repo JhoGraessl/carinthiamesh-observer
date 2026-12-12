@@ -136,6 +136,22 @@ enum class HealthTriggerResult {
     NO_TARGETS
 };
 
+struct RepeaterTraceState {
+    bool inProgress = false;
+    bool completed = false;
+    bool success = false;
+    String error;
+    String repeaterName;
+    String repeaterPubkey;
+    std::vector<String> plannedHops;
+    uint32_t tag = 0;
+    unsigned long startedMs = 0;
+    uint32_t timeoutMs = 0;
+    uint32_t rttMs = 0;
+    time_t timestamp = 0;
+    MeshCoreProto::TraceResultData result;
+};
+
 enum class MqttMsgKind {
     PACKET,
     STATUS,
@@ -158,6 +174,9 @@ public:
     void triggerHealthCheckNow();
     HealthTriggerResult triggerAllRepeatersCheck(bool manual = true);
     HealthTriggerResult triggerSingleRepeaterCheck(const String& pubkey);
+    HealthTriggerResult triggerTracePath(const String& pubkey);
+    const RepeaterTraceState& getTraceState() const { return _traceState; }
+    bool isTraceInProgress() const { return _traceState.inProgress || _tracePending; }
     void publishHeartbeatNow();
     void ledPulse(uint16_t durationMs);
 
@@ -219,6 +238,8 @@ private:
     void processIncomingPackets();
     void processHealthStateMachine(unsigned long now);
     void handleHealthResponsePacket(const uint8_t* packet, size_t len, float rssi, float snr);
+    void handleTracePacket(const uint8_t* packet, size_t len, float rssi, float snr);
+    void processPendingTrace(unsigned long now);
     void ledInit();
     void ledSetPwm(uint8_t level);
     void ledLoop(unsigned long now);
@@ -302,6 +323,10 @@ private:
     uint32_t _activeReqTimeoutMs = HEALTH_REQ_TIMEOUT_UNKNOWN_PATH_MS;
 
     std::map<String, RepeaterCacheEntry> _repeaterCache;
+    RepeaterTraceState _traceState;
+    volatile bool _tracePending = false;
+    uint8_t _tracePendingPacket[MeshCoreProto::MAX_PACKET_SIZE] = {};
+    size_t _tracePendingPacketLen = 0;
 
     unsigned long _lastHeartbeatMs = 0;
     bool _initialHeartbeatSent = false;

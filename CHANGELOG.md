@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.2.0 (2026-12-12)
+
+### Repeater Ping / Trace Path (`PAYLOAD_TYPE_TRACE`, `0x09`)
+- **MeshCore Trace Path ohne Login/Gast-Passwort:** Repeater können jetzt direkt per MeshCore `PAYLOAD_TYPE_TRACE` (`0x09`, 2-Byte-Hops, Hin- und gespiegelter Rückweg `[Hops..., Ziel, gespiegelte Hops...]`) angepingt werden – ideal um zu prüfen, ob ein Repeater funktechnisch erreichbar ist oder nur das Gast-Passwort deaktiviert hat.
+- **Pro-Hop-SNR & RTT:** Jeder durchlaufene Repeater hängt seinen gemessenen SNR (`int8_t / 4.0 dB`) an; die Antwort zeigt RTT, jeden Hop-SNR sowie Rückweg-SNR/RSSI am Observer.
+- **Web-UI & API:** Neuer **„Trace“**-Button neben **„Fetch“** in der Status-Tabelle (`POST /api/repeater/trace?pubkey=...` & `GET /api/repeater/trace`) mit Live-Auswertung direkt im Repeater-Detailblock und im Live-Log.
+- **USB-Serial:** Neuer Befehl `CM_TRACE <pubkey_oder_prefix>` zum direkten Auslösen eines Trace Path per Serial Monitor.
+
+### Metadaten
+- Zentrale `boards.json` als Single Source of Truth für den Board-Teststatus im Web-Flasher (`heltec_v3` & `heltec_v4` als getestet markiert).
+
 ## v1.1.0 (2026-12-10)
 
 ### OTA-Firmware-Updates über WLAN ([#2](https://github.com/carinthiamesh/observer-firmware/issues/2), [#1](https://github.com/carinthiamesh/observer-firmware/pull/1))

@@ -50,6 +50,8 @@ private:
     void handlePostKeygen(AsyncWebServerRequest* request);
     void handlePostHealthTrigger(AsyncWebServerRequest* request);
     void handlePostHealthTriggerAll(AsyncWebServerRequest* request);
+    void handlePostRepeaterTrace(AsyncWebServerRequest* request);
+    void handleGetRepeaterTrace(AsyncWebServerRequest* request);
     void handlePostReboot(AsyncWebServerRequest* request);
     void handlePostShutdown(AsyncWebServerRequest* request);
     void handleWebUi(AsyncWebServerRequest* request);

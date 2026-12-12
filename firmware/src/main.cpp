@@ -526,6 +526,20 @@ void handleSerialCommandLine(const String& rawLine) {
         return;
     }
 
+    if (line.startsWith("CM_TRACE ")) {
+        String keyPart = line.substring(9);
+        keyPart.trim();
+        const auto res = loraHandler.triggerTracePath(keyPart);
+        if (res == HealthTriggerResult::STARTED) {
+            Serial.println("CM_TRACE_OK");
+        } else if (res == HealthTriggerResult::ALREADY_BUSY) {
+            Serial.println("CM_TRACE_BUSY");
+        } else {
+            Serial.println("CM_TRACE_NOT_FOUND");
+        }
+        return;
+    }
+
     if (line.startsWith("CM_CFG_SET ")) {
         String jsonPart = line.substring(11);
         jsonPart.trim();

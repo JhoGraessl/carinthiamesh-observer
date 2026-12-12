@@ -91,6 +91,14 @@ void ObserverWebServer::begin(const SystemStatusProvider& statusProvider) {
         handlePostHealthTriggerAll(request);
     });
 
+    _server.on("/api/repeater/trace", HTTP_POST, [this](AsyncWebServerRequest* request) {
+        handlePostRepeaterTrace(request);
+    });
+
+    _server.on("/api/repeater/trace", HTTP_GET, [this](AsyncWebServerRequest* request) {
+        handleGetRepeaterTrace(request);
+    });
+
     _server.on("/api/reboot", HTTP_POST, [this](AsyncWebServerRequest* request) {
         handlePostReboot(request);
     });
@@ -208,6 +216,7 @@ void ObserverWebServer::handleGetStatus(AsyncWebServerRequest* request) {
     doc["health_topic"] = _configManager.getResolvedHealthTopic();
     doc["lora_ready"] = _loraHandler.isReady();
     doc["lora_mock"] = _loraHandler.isMock();
+    doc["trace_in_progress"] = _loraHandler.isTraceInProgress();
     doc["packets_received"] = _loraHandler.getPacketsReceived();
     if (_loraHandler.hasNoiseFloor()) {
         doc["noise_floor"] = roundf(_loraHandler.getNoiseFloorDbm() * 10.0f) / 10.0f;
@@ -451,6 +460,75 @@ void ObserverWebServer::handlePostHealthTriggerAll(AsyncWebServerRequest* reques
     } else {
         request->send(400, "application/json", "{\"status\":\"error\",\"message\":\"Keine aktivierten Repeater konfiguriert\"}");
     }
+}
+
+void ObserverWebServer::handlePostRepeaterTrace(AsyncWebServerRequest* request) {
+    if (!request->hasParam("pubkey")) {
+        request->send(400, "application/json", "{\"status\":\"error\",\"message\":\"Parameter 'pubkey' fehlt\"}");
+        return;
+    }
+
+    String pubkey = request->getParam("pubkey")->value();
+    HealthTriggerResult res = _loraHandler.triggerTracePath(pubkey);
+
+    if (res == HealthTriggerResult::STARTED) {
+        const auto& ts = _loraHandler.getTraceState();
+        JsonDocument doc;
+        doc["status"] = "ok";
+        doc["message"] = "Trace Path gesendet (" + ts.repeaterName + ")";
+        doc["repeater_name"] = ts.repeaterName;
+        doc["repeater_pubkey"] = ts.repeaterPubkey;
+        doc["timeout_ms"] = ts.timeoutMs;
+        JsonArray hops = doc["planned_hops"].to<JsonArray>();
+        for (const auto& h : ts.plannedHops) {
+            hops.add(h);
+        }
+        String out;
+        serializeJson(doc, out);
+        request->send(200, "application/json", out);
+    } else if (res == HealthTriggerResult::ALREADY_BUSY) {
+        request->send(409, "application/json", "{\"status\":\"busy\",\"message\":\"Es laeuft bereits ein Health-Check oder Trace. Bitte kurz warten.\"}");
+    } else {
+        request->send(404, "application/json", "{\"status\":\"error\",\"message\":\"Repeater nicht in gespeicherter Konfiguration gefunden. Bitte zuerst speichern.\"}");
+    }
+}
+
+void ObserverWebServer::handleGetRepeaterTrace(AsyncWebServerRequest* request) {
+    const auto& ts = _loraHandler.getTraceState();
+    JsonDocument doc;
+    doc["in_progress"] = _loraHandler.isTraceInProgress();
+    doc["completed"] = ts.completed;
+    doc["success"] = ts.success;
+    doc["error"] = ts.error;
+    doc["repeater_name"] = ts.repeaterName;
+    doc["repeater_pubkey"] = ts.repeaterPubkey;
+    doc["rtt_ms"] = ts.rttMs;
+    doc["timeout_ms"] = ts.timeoutMs;
+    doc["timestamp"] = static_cast<int64_t>(ts.timestamp);
+
+    JsonArray planned = doc["planned_hops"].to<JsonArray>();
+    for (const auto& h : ts.plannedHops) {
+        planned.add(h);
+    }
+
+    if (ts.success && ts.result.valid) {
+        doc["return_rssi"] = roundf(ts.result.returnRssi * 10.0f) / 10.0f;
+        doc["return_snr"] = roundf(ts.result.returnSnr * 100.0f) / 100.0f;
+        JsonArray hops = doc["hops"].to<JsonArray>();
+        for (size_t i = 0; i < ts.result.hops.size(); ++i) {
+            JsonObject ho = hops.add<JsonObject>();
+            ho["hash"] = ts.result.hops[i];
+            if (i < ts.result.hopSnrs.size()) {
+                ho["snr"] = roundf(ts.result.hopSnrs[i] * 100.0f) / 100.0f;
+            } else {
+                ho["snr"] = nullptr;
+            }
+        }
+    }
+
+    String out;
+    serializeJson(doc, out);
+    request->send(200, "application/json", out);
 }
 
 void ObserverWebServer::handlePostReboot(AsyncWebServerRequest* request) {

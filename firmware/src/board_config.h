@@ -9,7 +9,7 @@
 //   -DBOARD_LILYGO_T3S3
 
 #ifndef FW_VERSION
-#define FW_VERSION "v1.1.0"
+#define FW_VERSION "v1.2.0"
 #endif
 
 #if !defined(BOARD_XIAO_ESP32S3) && !defined(BOARD_HELTEC_V3) && !defined(BOARD_HELTEC_WSL3) && \

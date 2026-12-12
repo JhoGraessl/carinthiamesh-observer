@@ -827,4 +827,128 @@ String parseOwnerInfo(const uint8_t* body, size_t len) {
     return out;
 }
 
+size_t buildTracePacket(uint8_t* outPacket,
+                        size_t maxPacketLen,
+                        uint32_t tag,
+                        uint32_t authCode,
+                        const uint8_t* rawHopHashes,
+                        size_t rawHopBytes,
+                        uint8_t pathSz) {
+    const uint8_t clampedSz = pathSz & 0x03;
+    const size_t hashSize = static_cast<size_t>(1u) << clampedSz;
+    if (!outPacket || !rawHopHashes || rawHopBytes == 0 || (rawHopBytes % hashSize) != 0) {
+        return 0;
+    }
+
+    // Header (1) + path_len=0 (1) + tag (4) + auth_code (4) + flags (1) + hopHashes
+    const size_t totalLen = 2 + 9 + rawHopBytes;
+    if (totalLen > maxPacketLen || totalLen > MAX_PACKET_SIZE) {
+        return 0;
+    }
+
+    size_t idx = 0;
+    outPacket[idx++] = static_cast<uint8_t>((PAYLOAD_VER_1 << 6) | (PAYLOAD_TYPE_TRACE << 2) | ROUTE_TYPE_DIRECT);
+    outPacket[idx++] = 0x00;  // path_len startet bei 0 (jeder Hop haengt 1 Byte SNR an)
+
+    outPacket[idx++] = static_cast<uint8_t>(tag & 0xFF);
+    outPacket[idx++] = static_cast<uint8_t>((tag >> 8) & 0xFF);
+    outPacket[idx++] = static_cast<uint8_t>((tag >> 16) & 0xFF);
+    outPacket[idx++] = static_cast<uint8_t>((tag >> 24) & 0xFF);
+
+    outPacket[idx++] = static_cast<uint8_t>(authCode & 0xFF);
+    outPacket[idx++] = static_cast<uint8_t>((authCode >> 8) & 0xFF);
+    outPacket[idx++] = static_cast<uint8_t>((authCode >> 16) & 0xFF);
+    outPacket[idx++] = static_cast<uint8_t>((authCode >> 24) & 0xFF);
+
+    outPacket[idx++] = clampedSz;
+    memcpy(outPacket + idx, rawHopHashes, rawHopBytes);
+    idx += rawHopBytes;
+    return idx;
+}
+
+bool parseTracePacket(const uint8_t* packet,
+                      size_t packetLen,
+                      uint32_t expectedTag,
+                      float rxRssi,
+                      float rxSnr,
+                      TraceResultData& out) {
+    out = TraceResultData{};
+    if (!packet || packetLen < 11) {
+        return false;
+    }
+
+    const uint8_t header = packet[0];
+    const uint8_t routeType = header & 0x03;
+    const uint8_t payloadType = (header >> 2) & 0x0F;
+    if (payloadType != PAYLOAD_TYPE_TRACE) {
+        return false;
+    }
+    if (routeType != ROUTE_TYPE_DIRECT && routeType != ROUTE_TYPE_TRANSPORT_DIRECT) {
+        return false;
+    }
+
+    size_t idx = 1;
+    if (routeType == ROUTE_TYPE_TRANSPORT_DIRECT) {
+        if (packetLen < idx + 4 + 1) {
+            return false;
+        }
+        idx += 4;
+    }
+
+    const uint8_t pathLen = packet[idx++];
+    // In MeshCore TRACE speichert path[] 1-Byte-SNRs (path_len < 64)
+    if (pathLen >= 64 || idx + pathLen + 9 > packetLen) {
+        return false;
+    }
+
+    const uint8_t* snrBytes = packet + idx;
+    idx += pathLen;
+
+    const uint32_t tag = static_cast<uint32_t>(packet[idx]) |
+                         (static_cast<uint32_t>(packet[idx + 1]) << 8) |
+                         (static_cast<uint32_t>(packet[idx + 2]) << 16) |
+                         (static_cast<uint32_t>(packet[idx + 3]) << 24);
+    idx += 4;
+
+    if (tag != expectedTag) {
+        return false;
+    }
+
+    const uint32_t authCode = static_cast<uint32_t>(packet[idx]) |
+                              (static_cast<uint32_t>(packet[idx + 1]) << 8) |
+                              (static_cast<uint32_t>(packet[idx + 2]) << 16) |
+                              (static_cast<uint32_t>(packet[idx + 3]) << 24);
+    idx += 4;
+
+    const uint8_t flags = packet[idx++];
+    const uint8_t pathSz = flags & 0x03;
+    const size_t hashSize = static_cast<size_t>(1u) << pathSz;
+    const size_t hashBytesLen = packetLen - idx;
+
+    // Nur abgeschlossene Traces akzeptieren (offset >= hashBytesLen)
+    const uint16_t offset = static_cast<uint16_t>(pathLen) << pathSz;
+    if (hashBytesLen == 0 || offset < hashBytesLen) {
+        return false;
+    }
+
+    const size_t hopCount = hashBytesLen / hashSize;
+    out.valid = true;
+    out.tag = tag;
+    out.authCode = authCode;
+    out.flags = flags;
+    out.hashSize = static_cast<uint8_t>(hashSize);
+    out.returnSnr = rxSnr;
+    out.returnRssi = rxRssi;
+    out.hops.reserve(hopCount);
+    out.hopSnrs.reserve(hopCount);
+
+    for (size_t h = 0; h < hopCount; ++h) {
+        out.hops.push_back(bytesToHex(packet + idx + h * hashSize, hashSize));
+        if (h < pathLen) {
+            out.hopSnrs.push_back(static_cast<float>(static_cast<int8_t>(snrBytes[h])) / 4.0f);
+        }
+    }
+    return true;
+}
+
 }  // namespace MeshCoreProto
